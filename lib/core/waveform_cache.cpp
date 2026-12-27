@@ -39,6 +39,10 @@ WaveformCache::WaveformCache(std::size_t max_entries) : max_entries_(max_entries
   if (max_entries_ == 0) throw std::invalid_argument("waveform cache capacity must be nonzero");
 }
 
+WaveformCache::~WaveformCache() = default;
+WaveformCache::WaveformCache(WaveformCache&&) noexcept = default;
+WaveformCache& WaveformCache::operator=(WaveformCache&&) noexcept = default;
+
 const std::vector<WaveformBucket>& WaveformCache::get(std::string identity,
                                                        std::uint64_t revision,
                                                        std::uint32_t zoom,

@@ -32,6 +32,11 @@ std::vector<WaveformBucket> extract_waveform_envelope(std::span<const float> sam
 class WaveformCache {
 public:
   explicit WaveformCache(std::size_t max_entries = 32);
+  ~WaveformCache();
+  WaveformCache(WaveformCache&&) noexcept;
+  WaveformCache& operator=(WaveformCache&&) noexcept;
+  WaveformCache(const WaveformCache&) = delete;
+  WaveformCache& operator=(const WaveformCache&) = delete;
   /** Return a cached envelope or extract and cache it from borrowed PCM. */
   const std::vector<WaveformBucket>& get(std::string source_identity,
                                          std::uint64_t source_revision,
