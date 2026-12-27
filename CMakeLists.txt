@@ -1,14 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR
-    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/build_system/Multiple.cmake")
-  include("${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/build_system/Multiple.cmake")
-  cmake_utils_select_build_system()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/Toolchain.cmake")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/Toolchain.cmake")
+  cmake_utils_toolchain_pre_project()
 endif()
 project(beatglass VERSION 0.1.0 LANGUAGES C CXX)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR
-    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/CacheLauncher.cmake")
-  include("${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/CacheLauncher.cmake")
-  cmake_utils_configure_cache_launcher()
+if(COMMAND cmake_utils_toolchain_post_project)
+  cmake_utils_toolchain_post_project()
 endif()
 include(CTest)
 if(BUILD_TESTING)
@@ -651,11 +648,5 @@ endif()
 
 if(TARGET beatglass_desktop_metadata)
   target_sources(beatglass_desktop_metadata PRIVATE src/desktop/library_preferences.cpp src/desktop/library_preferences.hpp)
-endif()
-
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR
-    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/build_system/LinkerSummary.cmake")
-  include("${CMAKE_CURRENT_SOURCE_DIR}/deps/cmake-utils/build_system/LinkerSummary.cmake")
-  cmake_utils_log_toolchain_summary()
 endif()
 
