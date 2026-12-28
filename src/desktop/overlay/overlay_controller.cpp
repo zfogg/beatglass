@@ -92,6 +92,7 @@ void OverlayController::detach() {
   }
   const bool was_available = available();
   const bool was_click_through = click_through_;
+  const bool was_visible = overlay_visible_;
   const beatglass::platform::OverlayCapabilities empty_caps{};
   const bool caps_changed = capabilities_.backend != empty_caps.backend ||
                             capabilities_.available != empty_caps.available ||
@@ -116,9 +117,11 @@ void OverlayController::detach() {
   }
   overlay_ = nullptr;
   control_ = nullptr;
+  overlay_visible_ = false;
   if (native_) native_->reset();
   capabilities_ = empty_caps;
   if (was_click_through) emit clickThroughChanged();
+  if (was_visible) emit visibleChanged();
   if (was_available || caps_changed) emit availableChanged();
 }
 
@@ -136,11 +139,14 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
     // QPointer<QQuickWindow> overlay_ is already cleared before QObject::destroyed runs.
     const bool was_available = capabilities_.available && static_cast<bool>(control_);
     const bool was_click_through = click_through_;
+    const bool was_visible = overlay_visible_;
     overlay_ = nullptr;
+    overlay_visible_ = false;
     click_through_ = false;
     if (native_) native_->reset();
     capabilities_ = beatglass::platform::OverlayCapabilities{};
     if (was_click_through) emit clickThroughChanged();
+    if (was_visible) emit visibleChanged();
     if (was_available) emit availableChanged();
   });
   connect(control_, &QObject::destroyed, this, [this] {
@@ -192,6 +198,12 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
     if (attaching_ || updating_screens_) return;
     emit geometryChanged();
     scheduleSave();
+  });
+  connect(overlay_, &QWindow::visibleChanged, this, [this](bool shown) {
+    if (attaching_) return;
+    if (overlay_visible_ == shown) return;
+    overlay_visible_ = shown;
+    emit visibleChanged();
   });
 
   capabilities_ = native_->probe(overlay_);
@@ -251,8 +263,12 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
 
   screen_timer_.stop();
   attaching_ = false;
+  const bool now_visible = overlay_ && overlay_->isVisible();
+  const bool visibility_changed = overlay_visible_ != now_visible;
+  overlay_visible_ = now_visible;
 
   emit availableChanged();
+  if (visibility_changed) emit visibleChanged();
   if (restored_opacity) emit opacityChanged();
   emit geometryChanged();
   emit screenNamesChanged();
@@ -361,6 +377,10 @@ bool OverlayController::clickThrough() const { return click_through_; }
 
 bool OverlayController::available() const {
   return capabilities_.available && overlay_ && control_;
+}
+
+bool OverlayController::visible() const {
+  return overlay_ && overlay_->isVisible();
 }
 
 void OverlayController::clampToScreen() {

@@ -12,12 +12,13 @@
 #include "screenshot_cli.hpp"
 #include "storage_recovery_bridge.hpp"
 #include "theme_preferences.hpp"
+#include "tray_controller.hpp"
 #include "visualization_presentation_bridge.hpp"
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
 #include "analysis_job_bridge.hpp"
 #include "beatglass/library/detail/job_executor.hpp"
 #endif
-#include <QGuiApplication>
+#include <QApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -46,11 +47,11 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  QGuiApplication app(argc, argv);
-  QGuiApplication::setApplicationName(QStringLiteral("Beatglass"));
-  QGuiApplication::setOrganizationName(QStringLiteral("Beatglass"));
-  QGuiApplication::setDesktopFileName(QStringLiteral("org.beatglass.desktop"));
-  app.setWindowIcon(QIcon(QStringLiteral(":/icons/beatglass.svg")));
+  QApplication app(argc, argv);
+  QApplication::setApplicationName(QStringLiteral("Beatglass"));
+  QApplication::setOrganizationName(QStringLiteral("Beatglass"));
+  QApplication::setDesktopFileName(QStringLiteral("org.beatglass.desktop"));
+  app.setWindowIcon(beatglass::desktop::beatglass_app_icon());
   QQuickStyle::setStyle(QStringLiteral("Fusion"));
   const auto cli = beatglass::desktop::parse_desktop_cli(app.arguments());
   if (!cli.error.isEmpty()) {
@@ -110,6 +111,7 @@ int main(int argc, char** argv) {
       beatglass::platform::make_overlay_native(), nullptr,
       std::make_unique<QSettings>(QSettings::NativeFormat, QSettings::UserScope,
                                   QStringLiteral("Beatglass"), QStringLiteral("Beatglass")));
+  beatglass::desktop::TrayController trayController;
 
   QObject::connect(&endpointSelection, &beatglass::desktop::EndpointBridge::changed,
                    &djBridge, [&endpointSelection, &djBridge] {
@@ -144,16 +146,27 @@ int main(int argc, char** argv) {
   engine.rootContext()->setContextProperty("playbackSession", &playbackSession);
   engine.rootContext()->setContextProperty("storageRecovery", &storageRecovery);
   engine.rootContext()->setContextProperty("overlayController", &overlayController);
+  engine.rootContext()->setContextProperty("trayController", &trayController);
 
   engine.load(QUrl("qrc:/Main.qml"));
   if (engine.rootObjects().isEmpty()) return 1;
+
+  auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+  trayController.attach(mainWindow, &overlayController);
+
+  bool screenshotMode = false;
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+  screenshotMode = cli.has_screenshot_request();
+#endif
+  if (!screenshotMode) {
+    trayController.showTrayIcon();
+  }
 
   endpointSelection.startWatching();
 
 #if BEATGLASS_SCREENSHOT_CLI_ENABLED
   std::unique_ptr<beatglass::desktop::ScreenshotCaptureSession> screenshotSession;
   if (cli.has_screenshot_request()) {
-    auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if (!mainWindow) {
       std::cerr << "error: main desktop window is unavailable for screenshot capture\n";
       return 1;

@@ -98,6 +98,7 @@ ApplicationWindow {
     property var endpointSelectionBridge: typeof endpointSelection !== "undefined" ? endpointSelection : null
     property var themePreferencesBridge: typeof themePreferences !== "undefined" ? themePreferences : null
     property var overlayBridge: typeof overlayController !== "undefined" ? overlayController : (typeof macOverlayController !== "undefined" ? macOverlayController : null)
+    property var trayBridge: typeof trayController !== "undefined" ? trayController : null
     property var storageRecoveryBridge: typeof storageRecovery !== "undefined" ? storageRecovery : null
     property var libraryCatalogBridge: typeof libraryCatalog !== "undefined" ? libraryCatalog : null
     property var libraryPreferencesBridge: typeof libraryPreferences !== "undefined" ? libraryPreferences : null
@@ -190,10 +191,16 @@ ApplicationWindow {
     }
 
     onBrowseFolderChanged: refreshCatalog()
-    onClosing: {
+    onClosing: function(close) {
+        if (window.trayBridge && window.trayBridge.shouldHideOnClose()) {
+            close.accepted = false
+            window.trayBridge.hideMainWindowToTray()
+            return
+        }
         window.overlayWasVisibleBeforeAvailabilityLoss = false
         window.overlayDisplayRecoveryPending = false
         if (overlayBridge) overlayBridge.hideOverlay()
+        if (window.trayBridge) window.trayBridge.requestQuit()
     }
 
     Component.onCompleted: {
@@ -439,7 +446,8 @@ ApplicationWindow {
         window.overlayHiddenByUser = false
         if (window.overlayBridge) window.overlayBridge.hideOverlay()
         window.announceCaptureRecoveryState("Beatglass is quitting; overlay hidden and persisted settings retained.")
-        Qt.quit()
+        if (window.trayBridge) window.trayBridge.requestQuit()
+        else Qt.quit()
     }
 
     function handleOverlayEndpointChanged() {

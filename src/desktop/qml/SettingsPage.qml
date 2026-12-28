@@ -17,6 +17,8 @@ Item {
     property alias visualizationColorControls: visualizationColorControls
     property alias reduceMotion: reduceMotion
     property alias resetAppearance: resetAppearance
+    property alias closeToTrayToggle: closeToTrayToggle
+    property alias trayStatusLabel: trayStatusLabel
 
     ScrollView {
         anchors.fill: parent
@@ -445,6 +447,69 @@ Item {
                         Accessible.description: "Live appearance and reduced-motion preference state."
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
+                    }
+                }
+            }
+            GroupBox {
+                title: "System tray"
+                objectName: "systemTraySettings"
+                Accessible.name: "System tray settings"
+                Accessible.role: Accessible.Grouping
+                Accessible.description: "Configure whether closing the Beatglass window keeps the application running in the taskbar or system tray."
+                ToolTip.text: "Configure taskbar and system tray close behavior"
+                Layout.fillWidth: true
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 8
+                    CheckBox {
+                        id: closeToTrayToggle
+                        objectName: "closeToTrayToggle"
+                        text: "Close window to taskbar / system tray"
+                        checked: window.trayBridge ? window.trayBridge.closeToTray : false
+                        enabled: window.trayBridge !== null && window.trayBridge.trayAvailable
+                        activeFocusOnTab: true
+                        Accessible.name: "Close window to taskbar or system tray"
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.description: "Keep Beatglass running in the taskbar or system tray when closing the window; currently " + (checked ? "enabled" : "disabled") + "."
+                        ToolTip.text: "Keep Beatglass running in the taskbar / system tray when closing the window"
+                        onToggled: {
+                            if (window.trayBridge)
+                                window.trayBridge.closeToTray = checked
+                        }
+                        Connections {
+                            target: window.trayBridge
+                            function onCloseToTrayChanged() {
+                                closeToTrayToggle.checked = window.trayBridge.closeToTray
+                            }
+                        }
+                    }
+                    Label {
+                        text: "Keep Beatglass running in the taskbar / system tray when closing the window. Use the tray icon menu to reopen Beatglass, toggle the overlay, or quit."
+                        color: window.activeMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Accessible.name: "Close to tray description"
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text
+                    }
+                    Label {
+                        id: trayStatusLabel
+                        objectName: "trayStatusLabel"
+                        text: !window.trayBridge || !window.trayBridge.trayAvailable
+                            ? "System tray unavailable on this desktop session. Closing the window will quit Beatglass."
+                            : (window.trayBridge.trayVisible
+                                ? (window.trayBridge.closeToTray
+                                    ? "System tray icon active · closing the window minimizes Beatglass to the tray."
+                                    : "System tray icon active · closing the window quits Beatglass.")
+                                : "System tray available · icon is currently hidden.")
+                        color: window.trayBridge && window.trayBridge.trayVisible ? window.activeAccent : window.activeMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Accessible.name: "System tray status: " + text
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text
                     }
                 }
             }

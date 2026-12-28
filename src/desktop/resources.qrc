@@ -19,5 +19,11 @@
     <file alias="qml/ThemeTokens.qml">qml/ThemeTokens.qml</file>
     <file alias="qml/qmldir">qml/qmldir</file>
     <file alias="icons/beatglass.svg">icons/beatglass.svg</file>
+    <file alias="icons/beatglass-16.png">icons/beatglass-16.png</file>
+    <file alias="icons/beatglass-24.png">icons/beatglass-24.png</file>
+    <file alias="icons/beatglass-32.png">icons/beatglass-32.png</file>
+    <file alias="icons/beatglass-48.png">icons/beatglass-48.png</file>
+    <file alias="icons/beatglass-64.png">icons/beatglass-64.png</file>
+    <file alias="icons/beatglass-128.png">icons/beatglass-128.png</file>
   </qresource>
 </RCC>

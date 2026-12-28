@@ -22,6 +22,7 @@ class OverlayController final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool clickThrough READ clickThrough NOTIFY clickThroughChanged)
   Q_PROPERTY(bool available READ available NOTIFY availableChanged)
+  Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
   Q_PROPERTY(QStringList screenNames READ screenNames NOTIFY screenNamesChanged)
   Q_PROPERTY(int screenIndex READ screenIndex NOTIFY screensChanged)
   Q_PROPERTY(qreal opacity READ opacity NOTIFY opacityChanged)
@@ -53,6 +54,8 @@ public:
   Q_INVOKABLE bool setClickThrough(bool enabled);
   bool clickThrough() const;
   bool available() const;
+  /** Return true while an attached overlay window is currently visible. */
+  bool visible() const;
   QString backendName() const { return capabilities_.backend_name; }
   bool clickThroughSupported() const { return capabilities_.click_through_supported; }
   bool positioningSupported() const { return capabilities_.positioning_supported; }
@@ -77,6 +80,8 @@ public:
 signals:
   void clickThroughChanged();
   void availableChanged();
+  /** Emitted when the attached overlay window is shown, hidden, or detached. */
+  void visibleChanged();
   void screensChanged();
   void screenNamesChanged();
   void opacityChanged();
@@ -114,5 +119,6 @@ private:
   bool applying_native_{false};
   bool have_snapshot_{false};
   bool updating_screens_{false};
+  bool overlay_visible_{false};
 };
 } // namespace beatglass::desktop

@@ -13,7 +13,7 @@ hawkmoth_clang_cpp = [
     "-I" + str(Path(hawkmoth_root) / "include"),
     "-I" + str(Path(hawkmoth_root) / "src" / "desktop"),
 ]
-hawkmoth_clang_cpp += shlex.split(subprocess.check_output(["pkg-config", "--cflags", "Qt6Core"], text=True))
+hawkmoth_clang_cpp += shlex.split(subprocess.check_output(["pkg-config", "--cflags", "Qt6Core", "Qt6Gui", "Qt6Widgets"], text=True))
 html_theme = "alabaster"
 copyright = f"Zachary Fogg {datetime.now().year}"
 templates_path = ["_templates"]

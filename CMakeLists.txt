@@ -438,9 +438,9 @@ endif()
 if(BEATGLASS_BUILD_DESKTOP)
   set(BEATGLASS_QT_VERSION "" CACHE STRING "Exact Qt version for a pinned SDK (empty accepts any compatible Qt 6)")
   if(BEATGLASS_QT_VERSION)
-    find_package(Qt6 ${BEATGLASS_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
+    find_package(Qt6 ${BEATGLASS_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2)
   else()
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2)
   endif()
   set(CMAKE_AUTOMOC ON)
   set(CMAKE_AUTORCC ON)
@@ -516,7 +516,7 @@ if(BEATGLASS_BUILD_DESKTOP)
     target_sources(beatglass_desktop_screenshot PRIVATE src/desktop/platform/unix/tty.cpp)
   endif()
   qt_add_executable(beatglass-desktop src/desktop/main.cpp src/desktop/resources.qrc)
-  target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_metadata beatglass_desktop_audio beatglass_desktop_screenshot Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+  target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_metadata beatglass_desktop_audio beatglass_desktop_screenshot Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2)
   if(APPLE)
     set_target_properties(beatglass-desktop PROPERTIES
       MACOSX_BUNDLE TRUE
@@ -626,7 +626,13 @@ if(BEATGLASS_BUILD_DESKTOP OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BEATGLASS_
     endif()
   endif()
   if(BEATGLASS_BUILD_DESKTOP)
-    target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_overlay)
+    add_library(beatglass_desktop_tray STATIC
+      src/desktop/tray_controller.cpp
+      src/desktop/tray_controller.hpp)
+    target_compile_features(beatglass_desktop_tray PUBLIC cxx_std_20)
+    target_include_directories(beatglass_desktop_tray PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/desktop)
+    target_link_libraries(beatglass_desktop_tray PUBLIC beatglass_desktop_overlay Qt6::Core Qt6::Gui Qt6::Widgets)
+    target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_overlay beatglass_desktop_tray)
   endif()
 endif()
 if(BUILD_TESTING)
@@ -703,6 +709,11 @@ if(BUILD_TESTING)
     add_test(NAME screenshot_cli COMMAND screenshot_cli_tests)
     set_tests_properties(screenshot_cli PROPERTIES LABELS unit TIMEOUT 30
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    add_executable(tray_controller_tests tests/unit/tray_controller_test.cpp src/desktop/resources.qrc)
+    target_link_libraries(tray_controller_tests PRIVATE beatglass_desktop_tray Qt6::Quick Qt6::Widgets Qt6::Test)
+    add_test(NAME tray_controller COMMAND tray_controller_tests)
+    set_tests_properties(tray_controller PROPERTIES LABELS unit TIMEOUT 30
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_test(NAME desktop_navigation COMMAND Qt6::qmltestrunner
       -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml
       -import ${CMAKE_CURRENT_SOURCE_DIR}/src/desktop/qml)
@@ -720,6 +731,7 @@ if(BUILD_TESTING)
       add_custom_command(TARGET metadata_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:metadata_tests> $<TARGET_FILE_DIR:metadata_tests> COMMAND_EXPAND_LISTS)
       add_custom_command(TARGET theme_preferences_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:theme_preferences_tests> $<TARGET_FILE_DIR:theme_preferences_tests> COMMAND_EXPAND_LISTS)
       add_custom_command(TARGET screenshot_cli_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:screenshot_cli_tests> $<TARGET_FILE_DIR:screenshot_cli_tests> COMMAND_EXPAND_LISTS)
+      add_custom_command(TARGET tray_controller_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:tray_controller_tests> $<TARGET_FILE_DIR:tray_controller_tests> COMMAND_EXPAND_LISTS)
     endif()
   endif()
   if(WIN32 AND TARGET beatglass_windows_overlay)
@@ -818,7 +830,7 @@ if(BUILD_TESTING)
   foreach(optional_test_target IN ITEMS
       library_prototype_tests pipewire_tests macos_overlay_tests
       macos_native_overlay_tests live_presentation_tests metadata_tests
-      theme_preferences_tests screenshot_cli_tests windows_dj_bridge_tests windows_overlay_tests
+      theme_preferences_tests screenshot_cli_tests tray_controller_tests windows_dj_bridge_tests windows_overlay_tests
       linux_playback_tests linux_dj_bridge_tests linux_overlay_tests)
     if(TARGET ${optional_test_target})
       add_dependencies(beatglass_all_tests ${optional_test_target})
