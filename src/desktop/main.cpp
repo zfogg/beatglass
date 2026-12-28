@@ -9,6 +9,7 @@
 #include "metadata.hpp"
 #include "overlay/overlay_controller.hpp"
 #include "playback_session_bridge.hpp"
+#include "screenshot_cli.hpp"
 #include "storage_recovery_bridge.hpp"
 #include "theme_preferences.hpp"
 #include "visualization_presentation_bridge.hpp"
@@ -19,18 +20,69 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickWindow>
 #include <QSettings>
+#include <iostream>
 #include <memory>
+#include <utility>
 
 int main(int argc, char** argv) {
+  QStringList rawArgs;
+  rawArgs.reserve(argc);
+  for (int i = 0; i < argc; ++i) {
+    rawArgs.append(QString::fromLocal8Bit(argv[i]));
+  }
+  const auto preCli = beatglass::desktop::parse_desktop_cli(rawArgs);
+  if (preCli.show_help) {
+    const QString program = rawArgs.isEmpty() ? QStringLiteral("beatglass-desktop") : rawArgs.first();
+    std::cout << beatglass::desktop::desktop_cli_usage(program).toStdString();
+    return 0;
+  }
+
   QGuiApplication app(argc, argv);
+  const auto cli = beatglass::desktop::parse_desktop_cli(app.arguments());
+  if (!cli.error.isEmpty()) {
+    std::cerr << "error: " << cli.error.toStdString() << '\n'
+              << beatglass::desktop::desktop_cli_usage(
+                     app.arguments().isEmpty() ? QStringLiteral("beatglass-desktop") : app.arguments().first())
+                     .toStdString();
+    return 2;
+  }
+  if (cli.show_help) {
+    std::cout << beatglass::desktop::desktop_cli_usage(
+                     app.arguments().isEmpty() ? QStringLiteral("beatglass-desktop") : app.arguments().first())
+                     .toStdString();
+    return 0;
+  }
+
+  beatglass::desktop::ScreenshotCapturePlan screenshotPlan;
+  if (cli.has_screenshot_request()) {
+    const auto env = beatglass::desktop::capture_runtime_environment();
+    if (cli.main_screenshot.enabled) {
+      const auto resolved =
+          beatglass::desktop::resolve_screenshot_path(cli.main_screenshot.explicit_path, env, false);
+      if (!resolved.ok) {
+        std::cerr << "error: " << resolved.error.toStdString() << '\n';
+        return 1;
+      }
+      screenshotPlan.composite_output_path = resolved.path;
+    }
+    if (cli.overlay_screenshot.enabled) {
+      const auto resolved =
+          beatglass::desktop::resolve_screenshot_path(cli.overlay_screenshot.explicit_path, env, true);
+      if (!resolved.ok) {
+        std::cerr << "error: " << resolved.error.toStdString() << '\n';
+        return 1;
+      }
+      screenshotPlan.overlay_output_path = resolved.path;
+    }
+  }
+
   Metadata metadata;
   AnalysisPresentation analysis;
   StorageRecoveryBridge storageRecovery;
-  const QStringList args = app.arguments();
-  const int storageIndex = args.indexOf(QStringLiteral("--database"));
-  if (storageIndex >= 0 && storageIndex + 1 < args.size()) {
-    storageRecovery.setDatabasePath(args.at(storageIndex + 1));
+  if (!cli.database_path.isEmpty()) {
+    storageRecovery.setDatabasePath(cli.database_path);
   }
   if (!storageRecovery.databasePath().isEmpty()) storageRecovery.open();
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
@@ -92,5 +144,47 @@ int main(int argc, char** argv) {
 
   engine.load(QUrl("qrc:/Main.qml"));
   if (engine.rootObjects().isEmpty()) return 1;
+
+  std::unique_ptr<beatglass::desktop::ScreenshotCaptureSession> screenshotSession;
+  if (cli.has_screenshot_request()) {
+    auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+    if (!mainWindow) {
+      std::cerr << "error: main desktop window is unavailable for screenshot capture\n";
+      return 1;
+    }
+    auto* overlayWindow = mainWindow->findChild<QQuickWindow*>(QStringLiteral("djOverlay"));
+    if (!overlayWindow) {
+      std::cerr << "error: overlay window is unavailable for screenshot capture\n";
+      return 1;
+    }
+
+    screenshotPlan.main_window = mainWindow;
+    screenshotPlan.overlay_window = overlayWindow;
+
+    // Ensure the overlay window is shown and rendered before capturing.
+    if (overlayController.available()) {
+      overlayController.showOverlay();
+    } else {
+      overlayWindow->show();
+    }
+
+    screenshotSession = std::make_unique<beatglass::desktop::ScreenshotCaptureSession>(std::move(screenshotPlan));
+    QObject::connect(screenshotSession.get(), &beatglass::desktop::ScreenshotCaptureSession::finished, &app,
+                     [&app, &overlayController](bool ok, const QStringList& savedPaths, const QString& error) {
+                       for (const QString& path : savedPaths) {
+                         std::cout << path.toStdString() << '\n';
+                       }
+                       std::cout.flush();
+                       overlayController.hideOverlay();
+                       if (!ok) {
+                         std::cerr << "error: " << error.toStdString() << '\n';
+                         app.exit(1);
+                         return;
+                       }
+                       app.exit(0);
+                     });
+    screenshotSession->start();
+  }
+
   return app.exec();
 }

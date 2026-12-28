@@ -488,8 +488,20 @@ if(BEATGLASS_BUILD_DESKTOP)
     target_link_libraries(beatglass_windows_dj_bridge PUBLIC beatglass_windows_endpoints Qt6::Core)
     target_compile_features(beatglass_windows_dj_bridge PUBLIC cxx_std_20)
   endif()
+  add_library(beatglass_desktop_screenshot STATIC
+    src/desktop/screenshot_cli.cpp
+    src/desktop/screenshot_cli.hpp
+    src/desktop/platform/tty.hpp)
+  target_compile_features(beatglass_desktop_screenshot PUBLIC cxx_std_20)
+  target_include_directories(beatglass_desktop_screenshot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/desktop)
+  target_link_libraries(beatglass_desktop_screenshot PUBLIC Qt6::Core Qt6::Gui Qt6::Quick)
+  if(WIN32)
+    target_sources(beatglass_desktop_screenshot PRIVATE src/desktop/platform/windows/tty.cpp)
+  else()
+    target_sources(beatglass_desktop_screenshot PRIVATE src/desktop/platform/unix/tty.cpp)
+  endif()
   qt_add_executable(beatglass-desktop src/desktop/main.cpp src/desktop/resources.qrc)
-  target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_metadata beatglass_desktop_audio Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+  target_link_libraries(beatglass-desktop PRIVATE beatglass_desktop_metadata beatglass_desktop_audio beatglass_desktop_screenshot Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
   if(APPLE)
     set_target_properties(beatglass-desktop PROPERTIES
       MACOSX_BUNDLE TRUE
@@ -673,6 +685,11 @@ if(BUILD_TESTING)
     target_link_libraries(theme_preferences_tests PRIVATE beatglass_desktop_metadata Qt6::Test)
     add_test(NAME theme_preferences COMMAND theme_preferences_tests)
     set_tests_properties(theme_preferences PROPERTIES LABELS unit TIMEOUT 15)
+    add_executable(screenshot_cli_tests tests/unit/screenshot_cli_test.cpp)
+    target_link_libraries(screenshot_cli_tests PRIVATE beatglass_desktop_screenshot Qt6::Qml Qt6::Quick Qt6::Test)
+    add_test(NAME screenshot_cli COMMAND screenshot_cli_tests)
+    set_tests_properties(screenshot_cli PROPERTIES LABELS unit TIMEOUT 30
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_test(NAME desktop_navigation COMMAND Qt6::qmltestrunner
       -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml
       -import ${CMAKE_CURRENT_SOURCE_DIR}/src/desktop/qml)
@@ -689,6 +706,7 @@ if(BUILD_TESTING)
       add_custom_command(TARGET live_presentation_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:live_presentation_tests> $<TARGET_FILE_DIR:live_presentation_tests> COMMAND_EXPAND_LISTS)
       add_custom_command(TARGET metadata_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:metadata_tests> $<TARGET_FILE_DIR:metadata_tests> COMMAND_EXPAND_LISTS)
       add_custom_command(TARGET theme_preferences_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:theme_preferences_tests> $<TARGET_FILE_DIR:theme_preferences_tests> COMMAND_EXPAND_LISTS)
+      add_custom_command(TARGET screenshot_cli_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:screenshot_cli_tests> $<TARGET_FILE_DIR:screenshot_cli_tests> COMMAND_EXPAND_LISTS)
     endif()
   endif()
   if(WIN32 AND TARGET beatglass_windows_overlay)
@@ -789,7 +807,7 @@ if(BUILD_TESTING)
   foreach(optional_test_target IN ITEMS
       library_prototype_tests pipewire_tests macos_overlay_tests
       macos_native_overlay_tests live_presentation_tests metadata_tests
-      theme_preferences_tests windows_dj_bridge_tests windows_overlay_tests
+      theme_preferences_tests screenshot_cli_tests windows_dj_bridge_tests windows_overlay_tests
       linux_playback_tests linux_dj_bridge_tests linux_overlay_tests)
     if(TARGET ${optional_test_target})
       add_dependencies(beatglass_all_tests ${optional_test_target})

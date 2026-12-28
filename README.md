@@ -131,7 +131,10 @@ The music analysis binary uses `beatglass-music-cli [--help] [--version] <audio-
 | `beatglass-cli` | `--show-colors`, `--preview-colors` | Print the effective low/mid/high visualization colors without requiring an audio file; combine with `--json` for a machine-readable object. |
 | `beatglass-cli` | `--reset-colors` | Print the GUI-parity default visualization colors (`#38bdf8`, `#a78bfa`, `#f472b6`) without requiring an audio file. |
 | `beatglass-cli` | `--` | End option parsing so a filename beginning with `-` is accepted. |
+| `beatglass-desktop` | `--help`, `-h` | Print desktop CLI usage and exit successfully. |
 | `beatglass-desktop` | `--database <path>` | Select the SQLite storage path; the first occurrence wins. |
+| `beatglass-desktop` | `--screenshot [<path>]` | Capture both the main window and DJ overlay window composited side-by-side onto a solid black (`#000000`) PNG (also `--screenshot=<path>`), print the saved path to stdout, and exit. Enforces `.png` output only (appends `.png` if omitted; rejects non-`.png` extensions). Defaults to the current working directory when invoked from a shell or the OS screenshots folder otherwise. |
+| `beatglass-desktop` | `--screenshot-overlay [<path>]` | Show and capture only the rendered DJ overlay window as PNG (also `--screenshot-overlay=<path>`), print the saved path to stdout, and exit; enforces `.png` output and may be combined with `--screenshot`. |
 
 Unknown options, missing values, duplicate `--replay`/`--json`, and a missing
 `<audio-file>` return status 2 and print usage/error text to stderr. `--json`
@@ -150,6 +153,8 @@ shipped binaries.
 | `beatglass-cli` | `--json` | off | Emits one JSON result, or JSON Lines with `--replay`; `bpm` may be `null`. |
 | `beatglass-cli` | `--` | none | Ends option parsing so an input beginning with `-` is treated as a path. |
 | `beatglass-desktop` | `--database <path>` | application default | Selects the SQLite storage path; the first occurrence wins and later arguments are passed to Qt. |
+| `beatglass-desktop` | `--screenshot [<path>]` | shell cwd or OS screenshots dir | Captures both the main window and DJ overlay window composited side-by-side on a `#000000` PNG, prints the saved path to stdout, and exits; accepts `--screenshot=<path>` and enforces `.png` only. |
+| `beatglass-desktop` | `--screenshot-overlay [<path>]` | shell cwd or OS screenshots dir | Shows and captures only the rendered DJ overlay window as PNG, prints the saved path to stdout, and exits; accepts `--screenshot-overlay=<path>` and enforces `.png` only. |
 
 Unknown CLI options, missing values, duplicate `--replay`/`--json`, and a
 missing audio path exit with status 2. `--json` and `--replay` may be combined.
