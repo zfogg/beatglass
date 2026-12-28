@@ -12,6 +12,8 @@ from pathlib import Path
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 
 PREFERRED_ORDER: tuple[str, ...] = (
+    "LibraryHelpers.qml",
+    "OverlayHelpers.qml",
     "Main.qml",
     "V2Tokens.qml",
     "AppHeader.qml",
@@ -22,6 +24,7 @@ PREFERRED_ORDER: tuple[str, ...] = (
     "VisualizationPanel.qml",
     "SettingsPage.qml",
     "AppDialogs.qml",
+    "AppShortcuts.qml",
 )
 
 _SOURCE_SUFFIXES = frozenset({".qml", ".js"})

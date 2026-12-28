@@ -12,7 +12,7 @@ SOURCE = read_desktop_qml()
 
 def main() -> None:
     start = SOURCE.index("function retryVisualizationAnalysis()")
-    block = SOURCE[start : SOURCE.index("    Connections", start)]
+    block = SOURCE[start : SOURCE.index("    function ", start + 1)]
     assert "window.analysisJobBridge.retry()" in block
     assert "storageRecovery.retryAnalysis()" in block
     assert block.count("clearVisualizationForCaptureState") == 2

@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: root
-    required property var appWindow
+    required property var window
     Layout.fillWidth: true
     spacing: 14
 
@@ -20,10 +20,10 @@ ColumnLayout {
         objectName: "visualizationModeControls"
         Layout.fillWidth: true
         spacing: 8
-        Accessible.name: "Visualization mode controls, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        Accessible.name: "Visualization mode controls, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.Grouping
-        Accessible.description: "Choose waveform or frequency-domain FFT visualization; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-        ToolTip.text: "Visualization mode controls; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending" : "overlay is ready") + "; current mode is announced when available"
+        Accessible.description: "Choose waveform or frequency-domain FFT visualization; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+        ToolTip.text: "Visualization mode controls; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending" : "overlay is ready") + "; current mode is announced when available"
         Button {
             id: waveformView
             objectName: "waveformView"
@@ -34,25 +34,25 @@ ColumnLayout {
             implicitHeight: 32
             leftPadding: 14
             rightPadding: 14
-            Accessible.name: "Waveform view, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            Accessible.description: (checked ? "Waveform view is selected; show the selectable time-domain waveform." : "Show the selectable time-domain waveform.") + (root.appWindow.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
-            ToolTip.text: "Show the time-domain waveform (Ctrl+1); " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            Accessible.name: "Waveform view, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            Accessible.description: (checked ? "Waveform view is selected; show the selectable time-domain waveform." : "Show the selectable time-domain waveform.") + (window.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
+            ToolTip.text: "Show the time-domain waveform (Ctrl+1); " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
             onClicked: visualizationCanvas.viewMode = "waveform"
             Keys.onRightPressed: function(event) { visualizationCanvas.viewMode = "spectrum"; spectrumView.forceActiveFocus(); event.accepted = true }
             Keys.onLeftPressed: function(event) { visualizationCanvas.viewMode = "waveform"; event.accepted = true }
             Keys.onEscapePressed: function(event) { visualizationCanvas.forceActiveFocus(); event.accepted = true }
             contentItem: Text {
                 text: waveformView.text
-                color: waveformView.checked ? root.appWindow.activeFg : root.appWindow.activeMuted
+                color: waveformView.checked ? window.activeFg : window.activeMuted
                 font.pixelSize: 13
                 font.weight: waveformView.checked ? Font.DemiBold : Font.Normal
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: waveformView.checked ? Qt.darker(root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex], 1.8) : root.appWindow.activeSurfaceRaised
+                color: waveformView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.activeSurfaceRaised
                 border.width: waveformView.activeFocus ? 3 : 1
-                border.color: waveformView.activeFocus ? root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex] : (waveformView.checked ? root.appWindow.activeAccent : root.appWindow.activeBorder)
+                border.color: waveformView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : (waveformView.checked ? window.activeAccent : window.activeBorder)
                 radius: 6
             }
         }
@@ -66,34 +66,34 @@ ColumnLayout {
             implicitHeight: 32
             leftPadding: 14
             rightPadding: 14
-            Accessible.name: "FFT view, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            Accessible.description: (checked ? "FFT view is selected; show the selectable frequency-domain FFT." : "Show the selectable frequency-domain FFT.") + (root.appWindow.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
-            ToolTip.text: "Show the frequency-domain FFT (Ctrl+2); " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            Accessible.name: "FFT view, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            Accessible.description: (checked ? "FFT view is selected; show the selectable frequency-domain FFT." : "Show the selectable frequency-domain FFT.") + (window.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
+            ToolTip.text: "Show the frequency-domain FFT (Ctrl+2); " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
             onClicked: visualizationCanvas.viewMode = "spectrum"
             Keys.onLeftPressed: function(event) { visualizationCanvas.viewMode = "waveform"; waveformView.forceActiveFocus(); event.accepted = true }
             Keys.onRightPressed: function(event) { visualizationCanvas.viewMode = "spectrum"; event.accepted = true }
             Keys.onEscapePressed: function(event) { visualizationCanvas.forceActiveFocus(); event.accepted = true }
             contentItem: Text {
                 text: spectrumView.text
-                color: spectrumView.checked ? root.appWindow.activeFg : root.appWindow.activeMuted
+                color: spectrumView.checked ? window.activeFg : window.activeMuted
                 font.pixelSize: 13
                 font.weight: spectrumView.checked ? Font.DemiBold : Font.Normal
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: spectrumView.checked ? Qt.darker(root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex], 1.8) : root.appWindow.activeSurfaceRaised
+                color: spectrumView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.activeSurfaceRaised
                 border.width: spectrumView.activeFocus ? 3 : 1
-                border.color: spectrumView.activeFocus ? root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex] : (spectrumView.checked ? root.appWindow.activeAccent : root.appWindow.activeBorder)
+                border.color: spectrumView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : (spectrumView.checked ? window.activeAccent : window.activeBorder)
                 radius: 6
             }
         }
         Label {
             text: visualizationCanvas.viewMode === "waveform" ? "Time domain" : "Frequency domain"
             objectName: "visualizationModeStatus"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
-            Accessible.name: "Visualization mode, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
+            Accessible.name: "Visualization mode, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
             Accessible.description: text + ". Use Left and Right arrows to switch views, or Ctrl+1 and Ctrl+2."
         }
@@ -120,17 +120,17 @@ ColumnLayout {
         }
         readonly property real spectrumPeakMagnitude: spectrumPeakIndex >= 0 ? Math.max(0, Number(renderedSpectrum[spectrumPeakIndex])) : 0
         function visualizationBandColor(ratio) {
-            if (ratio < 1 / 3) return root.appWindow.visualizationLowColor
-            if (ratio < 2 / 3) return root.appWindow.visualizationMidColor
-            return root.appWindow.visualizationHighColor
+            if (ratio < 1 / 3) return window.visualizationLowColor
+            if (ratio < 2 / 3) return window.visualizationMidColor
+            return window.visualizationHighColor
         }
-        readonly property string acceptedResultIdentity: root.appWindow.acceptedAnalysisIdentity
-        readonly property bool reducedMotion: root.appWindow.themePreferencesBridge !== null && root.appWindow.themePreferencesBridge.reduceMotion
+        readonly property string acceptedResultIdentity: window.acceptedAnalysisIdentity
+        readonly property bool reducedMotion: window.themePreferencesBridge !== null && window.themePreferencesBridge.reduceMotion
         readonly property bool playbackSnapshotAligned: presentationReady
-            && root.appWindow.playbackBridge !== null
-            && root.appWindow.playbackBridge.state !== "Stopped"
-            && root.appWindow.playbackBridge.epoch >= 0
-            && root.appWindow.playbackMatchesSelection
+            && window.playbackBridge !== null
+            && window.playbackBridge.state !== "Stopped"
+            && window.playbackBridge.epoch >= 0
+            && window.playbackMatchesSelection
         activeFocusOnTab: true
         Keys.onLeftPressed: function(event) {
             if (viewMode === "spectrum") {
@@ -155,7 +155,7 @@ ColumnLayout {
         Keys.onReturnPressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
         Keys.onEnterPressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
         Keys.onSpacePressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
-        Keys.onEscapePressed: function(event) { root.appWindow.clearVisualizationPositionAndFocus(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { window.clearVisualizationPositionAndFocus(); event.accepted = true }
         Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Home) {
                 if (viewMode === "spectrum") selectedSpectrumBin = 0
@@ -196,7 +196,7 @@ ColumnLayout {
             }
         }
         readonly property bool presentationReady: typeof visualizationPresentation !== "undefined"
-            && root.appWindow.libraryAnalysisResultReady
+            && window.libraryAnalysisResultReady
             && visualizationPresentation.generation >= 0
             && visualizationPresentation.revision >= 0
         readonly property bool modeHasData: presentationReady
@@ -204,8 +204,8 @@ ColumnLayout {
                 ? renderedWaveform.length > 0
                 : renderedSpectrum.length > 0)
         Layout.fillWidth: true
-        Layout.preferredHeight: root.appWindow.compactHeader ? 96 : 120
-        Layout.minimumHeight: root.appWindow.compactHeader ? 72 : 96
+        Layout.preferredHeight: window.compactHeader ? 96 : 120
+        Layout.minimumHeight: window.compactHeader ? 72 : 96
         Accessible.name: "Live waveform and spectrum"
         Accessible.role: Accessible.Graphic
         Accessible.description: (visualizationCanvas.viewMode === "waveform"
@@ -217,13 +217,13 @@ ColumnLayout {
         onPaint: {
             var ctx = getContext("2d")
             ctx.reset()
-            ctx.fillStyle = root.appWindow.themeBackgrounds[root.appWindow.selectedThemeIndex]
+            ctx.fillStyle = window.themeBackgrounds[window.selectedThemeIndex]
             ctx.fillRect(0, 0, width, height)
-            ctx.strokeStyle = root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
+            ctx.strokeStyle = window.themeForegrounds[window.selectedThemeIndex]
             ctx.globalAlpha = 0.18
             ctx.lineWidth = 1
             ctx.beginPath()
-            const gridDivisions = root.appWindow.compactHeader ? 2 : 4
+            const gridDivisions = window.compactHeader ? 2 : 4
             for (var grid = 1; grid < gridDivisions; ++grid) {
                 var gridY = grid * height / gridDivisions
                 ctx.moveTo(0, gridY); ctx.lineTo(width, gridY)
@@ -257,7 +257,7 @@ ColumnLayout {
                     ctx.fillRect(k * bar, height, Math.max(1, bar - 1), -Math.min(height * 0.45, magnitude * height * 2))
                 }
                 if (selectedSpectrumBin >= 0 && selectedSpectrumBin < spec.length) {
-                    ctx.strokeStyle = root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
+                    ctx.strokeStyle = window.themeForegrounds[window.selectedThemeIndex]
                     ctx.lineWidth = 2
                     ctx.beginPath()
                     ctx.moveTo((selectedSpectrumBin + 0.5) * width / spec.length, 0)
@@ -266,8 +266,8 @@ ColumnLayout {
                 }
             }
             if (selectedPosition >= 0) {
-                ctx.strokeStyle = root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex]
-                ctx.lineWidth = root.appWindow.compactHeader ? 1 : 2
+                ctx.strokeStyle = window.themeAccentColors[window.selectedThemeIndex]
+                ctx.lineWidth = window.compactHeader ? 1 : 2
                 ctx.beginPath()
                 ctx.moveTo(selectedPosition * width, 0)
                 ctx.lineTo(selectedPosition * width, height)
@@ -278,7 +278,7 @@ ColumnLayout {
             anchors.fill: parent
             onPressed: function(mouse) {
                 if (mouse.button === Qt.RightButton) {
-                    root.appWindow.clearVisualizationPositionAndFocus()
+                    window.clearVisualizationPositionAndFocus()
                     mouse.accepted = true
                 }
             }
@@ -294,7 +294,7 @@ ColumnLayout {
                 visualizationCanvas.requestPaint()
             }
             onDoubleClicked: function(mouse) {
-                root.appWindow.clearVisualizationPositionAndFocus()
+                window.clearVisualizationPositionAndFocus()
                 mouse.accepted = true
             }
             onWheel: function(wheel) {
@@ -319,21 +319,20 @@ ColumnLayout {
             objectName: "visualizationFocusRing"
             anchors.fill: parent
             color: "transparent"
-            border.width: root.appWindow.compactHeader ? 2 : 3
-            border.color: root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex]
+            border.width: window.compactHeader ? 2 : 3
+            border.color: window.themeAccentColors[window.selectedThemeIndex]
             visible: visualizationCanvas.activeFocus
             z: 2
         }
-        Connections {
-            target: typeof visualizationPresentation !== "undefined" ? visualizationPresentation : null
+        Connections { target: typeof visualizationPresentation !== "undefined" ? visualizationPresentation : null
             function onChanged() {
                 visualizationCanvas.selectedSpectrumBin = -1
                 if (visualizationPresentation.revision >= 0) {
-                    root.appWindow.visualizationSelectionResetReason = ""
+                    window.visualizationSelectionResetReason = ""
                     visualizationCanvas.renderedWaveform = visualizationPresentation.waveform.slice()
                     visualizationCanvas.renderedSpectrum = visualizationPresentation.spectrum.slice()
-                    visualizationCanvas.acceptedPlaybackEpoch = root.appWindow.playbackBridge ? root.appWindow.playbackBridge.epoch : -1
-                    visualizationCanvas.acceptedPlaybackSource = root.appWindow.playbackBridge ? root.appWindow.playbackBridge.source.toString() : ""
+                    visualizationCanvas.acceptedPlaybackEpoch = window.playbackBridge ? window.playbackBridge.epoch : -1
+                    visualizationCanvas.acceptedPlaybackSource = window.playbackBridge ? window.playbackBridge.source.toString() : ""
                 } else {
                     visualizationCanvas.renderedWaveform = []
                     visualizationCanvas.renderedSpectrum = []
@@ -350,40 +349,40 @@ ColumnLayout {
         objectName: "visualizationInteractionHint"
         text: {
             const modeLabel = visualizationCanvas.viewMode === "waveform" ? "waveform" : "FFT"
-            if (root.appWindow.liveBridge.status === "Error")
+            if (window.liveBridge.status === "Error")
                 return "Capture error; retry monitoring before selecting a " + modeLabel + " position."
             if (visualizationCanvas.selectedPosition < 0)
                 return "Select a " + modeLabel + " position with the pointer or keyboard."
             return modeLabel.charAt(0).toUpperCase() + modeLabel.slice(1) + " position " + Math.round(visualizationCanvas.selectedPosition * 100) + "% selected; Enter, Space, right-click, or double-click can clear it."
         }
-        Accessible.name: "Visualization interaction hint, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        Accessible.name: "Visualization interaction hint, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.StaticText
         Accessible.description: text
-        ToolTip.text: "Current visualization selection and recovery hint; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-        color: root.appWindow.liveBridge.status === "Error" ? "#fca5a5" : root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-        font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+        ToolTip.text: "Current visualization selection and recovery hint; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        color: window.liveBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
+        font.pixelSize: window.compactHeader ? 12 : 14
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        Layout.preferredHeight: root.appWindow.compactHeader ? 36 : 28
+        Layout.preferredHeight: window.compactHeader ? 36 : 28
         wrapMode: Text.WordWrap
     }
 
     Button {
         objectName: "visualizationRetryCapture"
-        visible: root.appWindow.liveBridge.status === "Error" && root.appWindow.captureMonitorBridge && root.appWindow.captureMonitorBridge.start
+        visible: window.liveBridge.status === "Error" && window.captureMonitorBridge && window.captureMonitorBridge.start
         enabled: visible
         text: "Retry monitoring"
         Accessible.name: "Retry visualization capture"
         Accessible.role: Accessible.Button
         Accessible.description: "Retry output monitoring to restore live waveform and FFT data."
         ToolTip.text: "Retry output monitoring for visualization data"
-        contentItem: Text { text: parent.text; color: root.appWindow.themeBackgrounds[root.appWindow.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-        background: Rectangle { color: root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex]; radius: 5 }
-        Layout.minimumWidth: root.appWindow.compactHeader ? 112 : 136
+        contentItem: Text { text: parent.text; color: window.themeBackgrounds[window.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { color: window.themeAccentColors[window.selectedThemeIndex]; radius: 5 }
+        Layout.minimumWidth: window.compactHeader ? 112 : 136
         onClicked: {
-            root.appWindow.overlayCaptureEvidenceStale = true
-            root.appWindow.announceCaptureRecoveryState("Visualization capture retry requested; previous overlay evidence is stale until fresh monitoring data arrives.")
-            if (root.appWindow.captureMonitorBridge) root.appWindow.captureMonitorBridge.start()
+            window.overlayCaptureEvidenceStale = true
+            window.announceCaptureRecoveryState("Visualization capture retry requested; previous overlay evidence is stale until fresh monitoring data arrives.")
+            if (window.captureMonitorBridge) window.captureMonitorBridge.start()
             visualizationCanvas.forceActiveFocus()
         }
     }
@@ -395,44 +394,44 @@ ColumnLayout {
         implicitHeight: 32
         leftPadding: 14
         rightPadding: 14
-        text: enabled ? (root.appWindow.compactHeader ? "Clear" : "Clear selection") : "No selection"
-        Accessible.name: "Clear visualization selection, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        text: enabled ? (window.compactHeader ? "Clear" : "Clear selection") : "No selection"
+        Accessible.name: "Clear visualization selection, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.Button
         Accessible.description: enabled
-            ? "Clear the selected waveform or FFT position; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-            : "There is no selected waveform or FFT position to clear; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-        ToolTip.text: (enabled ? "Clear the selected visualization position" : "No visualization position is selected") + "; capture: " + root.appWindow.liveBridge.status + "; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-        contentItem: Text { text: visualizationClearSelectionButton.text; color: visualizationClearSelectionButton.enabled ? root.appWindow.activeFg : root.appWindow.activeMuted; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-        background: Rectangle { color: root.appWindow.activeSurfaceRaised; border.color: visualizationClearSelectionButton.enabled ? root.appWindow.activeAccent : root.appWindow.activeBorder; border.width: 1; radius: 6; opacity: visualizationClearSelectionButton.enabled ? 1.0 : 0.65 }
-        Layout.preferredWidth: root.appWindow.compactHeader ? 120 : 156
-        onClicked: root.appWindow.clearVisualizationPositionAndFocus()
+            ? "Clear the selected waveform or FFT position; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+            : "There is no selected waveform or FFT position to clear; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+        ToolTip.text: (enabled ? "Clear the selected visualization position" : "No visualization position is selected") + "; capture: " + window.liveBridge.status + "; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        contentItem: Text { text: visualizationClearSelectionButton.text; color: visualizationClearSelectionButton.enabled ? window.activeFg : window.activeMuted; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { color: window.activeSurfaceRaised; border.color: visualizationClearSelectionButton.enabled ? window.activeAccent : window.activeBorder; border.width: 1; radius: 6; opacity: visualizationClearSelectionButton.enabled ? 1.0 : 0.65 }
+        Layout.preferredWidth: window.compactHeader ? 120 : 156
+        onClicked: window.clearVisualizationPositionAndFocus()
     }
 
     Label {
         objectName: "visualizationSelectionResetFeedback"
-        visible: root.appWindow.visualizationSelectionResetReason !== ""
-        text: root.appWindow.visualizationSelectionResetReason
-        Accessible.name: "Visualization selection reset status, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        visible: window.visualizationSelectionResetReason !== ""
+        text: window.visualizationSelectionResetReason
+        Accessible.name: "Visualization selection reset status, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.StaticText
         Accessible.description: text
         ToolTip.text: "Why the visualization selection was cleared"
-        color: root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex]
-        font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+        color: window.themeAccentColors[window.selectedThemeIndex]
+        font.pixelSize: window.compactHeader ? 12 : 14
         Layout.fillWidth: true
-        Layout.preferredHeight: root.appWindow.compactHeader ? 36 : 28
+        Layout.preferredHeight: window.compactHeader ? 36 : 28
         wrapMode: Text.WordWrap
     }
 
     Label {
         objectName: "visualizationRetryFeedback"
-        visible: root.appWindow.liveBridge.status === "Starting" || root.appWindow.liveBridge.status === "Reacquiring"
-        text: root.appWindow.liveBridge.status === "Reacquiring" ? "Reacquiring capture; visualization will resume when output is available." : "Starting capture; visualization will populate when output is available."
-        Accessible.name: "Visualization capture recovery status, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        visible: window.liveBridge.status === "Starting" || window.liveBridge.status === "Reacquiring"
+        text: window.liveBridge.status === "Reacquiring" ? "Reacquiring capture; visualization will resume when output is available." : "Starting capture; visualization will populate when output is available."
+        Accessible.name: "Visualization capture recovery status, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.StaticText
         Accessible.description: text
         ToolTip.text: "Current visualization capture recovery transition"
-        color: root.appWindow.themeAccentColors[root.appWindow.selectedThemeIndex]
-        font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+        color: window.themeAccentColors[window.selectedThemeIndex]
+        font.pixelSize: window.compactHeader ? 12 : 14
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         wrapMode: Text.WordWrap
@@ -443,40 +442,40 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         Layout.alignment: Qt.AlignTop
-        spacing: root.appWindow.compactHeader ? 4 : 8
-        Accessible.name: "Visualization data and capture status, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        spacing: window.compactHeader ? 4 : 8
+        Accessible.name: "Visualization data and capture status, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Accessible.role: Accessible.Grouping
-        Accessible.description: "Current waveform or FFT availability, generation, and capture state; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-        ToolTip.text: "Visualization data, generation, and capture status: " + (root.appWindow.liveBridge.status === "Error" ? "capture error" : (visualizationCanvas.modeHasData ? "ready" : "waiting")) + "; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+        Accessible.description: "Current waveform or FFT availability, generation, and capture state; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+        ToolTip.text: "Visualization data, generation, and capture status: " + (window.liveBridge.status === "Error" ? "capture error" : (visualizationCanvas.modeHasData ? "ready" : "waiting")) + "; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         Label {
             objectName: "visualizationEmptyState"
             visible: !visualizationCanvas.modeHasData
-            text: root.appWindow.liveBridge.status === "Error"
+            text: window.liveBridge.status === "Error"
                 ? "Capture error; retry monitoring to populate the " + (visualizationCanvas.viewMode === "waveform" ? "waveform" : "FFT") + "."
-                : root.appWindow.liveBridge.status === "Stopped"
+                : window.liveBridge.status === "Stopped"
                 ? "Start monitoring to populate the " + (visualizationCanvas.viewMode === "waveform" ? "waveform" : "FFT") + "."
                 : "Waiting for captured audio data to populate the " + (visualizationCanvas.viewMode === "waveform" ? "waveform" : "FFT") + "."
-            color: root.appWindow.liveBridge.status === "Error" ? "#fca5a5" : root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.liveBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            Accessible.name: "Visualization empty state, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "Visualization empty state, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
-            Accessible.description: text + " " + (root.appWindow.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
-            ToolTip.text: "Visualization data availability and next action; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            Accessible.description: text + " " + (window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
+            ToolTip.text: "Visualization data availability and next action; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
         }
         Label {
             objectName: "visualizationLoadState"
             text: typeof visualizationPresentation === "undefined"
                 ? "Unavailable"
-                : (visualizationCanvas.modeHasData ? (visualizationCanvas.reducedMotion ? "Ready · static snapshot" : "Ready") : (root.appWindow.liveBridge.status === "Tracking" ? "Waiting for capture data" : "Idle"))
-            Accessible.name: "Visualization load state, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+                : (visualizationCanvas.modeHasData ? (visualizationCanvas.reducedMotion ? "Ready · static snapshot" : "Ready") : (window.liveBridge.status === "Tracking" ? "Waiting for capture data" : "Idle"))
+            Accessible.name: "Visualization load state, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
             Accessible.description: text
-            ToolTip.text: "Current waveform/FFT presentation load state; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            ToolTip.text: "Current waveform/FFT presentation load state; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -484,48 +483,48 @@ ColumnLayout {
         Label {
             objectName: "visualizationAnalysisHandoff"
             text: typeof visualizationPresentation === "undefined" || !visualizationCanvas.presentationReady
-                ? (root.appWindow.visualizationSelectionResetReason !== "" ? "Waiting for replacement analysis result; " + root.appWindow.visualizationSelectionResetReason : "Waiting for an accepted analysis result")
+                ? (window.visualizationSelectionResetReason !== "" ? "Waiting for replacement analysis result; " + window.visualizationSelectionResetReason : "Waiting for an accepted analysis result")
                 : "Accepted analysis generation " + visualizationPresentation.generation + " · revision " + visualizationPresentation.revision
-            Accessible.name: "Visualization analysis handoff, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "Visualization analysis handoff, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
             Accessible.description: "Status of the generation-gated analysis result consumed by waveform and FFT rendering."
-            ToolTip.text: "Accepted analysis generation and revision consumed by the visualization; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            ToolTip.text: "Accepted analysis generation and revision consumed by the visualization; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Label {
             objectName: "visualizationAnalysisQueueHandoff"
-            text: root.appWindow.analysisJobBridge === null
+            text: window.analysisJobBridge === null
                 ? "Analysis queue unavailable"
-                : (root.appWindow.analysisJobBridge.status === "Queued" || root.appWindow.analysisJobBridge.status === "Running"
-                   ? "Analysis handoff queued · " + root.appWindow.analysisJobBridge.status
-                   : (root.appWindow.analysisJobBridge.result !== "" ? "Analysis handoff accepted · result ready" : "Analysis handoff " + root.appWindow.analysisJobBridge.status))
+                : (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running"
+                   ? "Analysis handoff queued · " + window.analysisJobBridge.status
+                   : (window.analysisJobBridge.result !== "" ? "Analysis handoff accepted · result ready" : "Analysis handoff " + window.analysisJobBridge.status))
             Accessible.name: "Visualization analysis queue handoff: " + text
             Accessible.role: Accessible.StaticText
             Accessible.description: "Queue and cached-result status adjacent to the generation-gated visualization handoff."
             ToolTip.text: "Cached, queued, and accepted analysis handoff status"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Label {
             objectName: "selectedAnalysisActionStatus"
-            visible: root.appWindow.selectedName !== ""
-            text: root.appWindow.analysisJobBridge === null
+            visible: window.selectedName !== ""
+            text: window.analysisJobBridge === null
                 ? "Selected track · analysis unavailable"
-                : (root.appWindow.analysisJobBridge.status === "Queued" || root.appWindow.analysisJobBridge.status === "Running"
+                : (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running"
                    ? "Selected track · analysis in progress"
-                   : (root.appWindow.libraryAnalysisResultReady ? "Selected track · analysis ready" : "Selected track · analysis needs retry"))
+                   : (window.libraryAnalysisResultReady ? "Selected track · analysis ready" : "Selected track · analysis needs retry"))
             Accessible.name: "Selected track analysis action status: " + text
             Accessible.role: Accessible.StaticText
             Accessible.description: "Action-oriented status for the selected Library track analysis."
             ToolTip.text: "Selected Library track analysis action status"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
+            color: window.themeForegrounds[window.selectedThemeIndex]
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -539,36 +538,36 @@ ColumnLayout {
             Accessible.role: Accessible.StaticText
             Accessible.description: "Reduced motion changes presentation animation only; accepted waveform and FFT snapshots remain available for selection and seek."
             ToolTip.text: "Motion preference for visualization presentation"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Button {
             objectName: "selectedAnalysisRetry"
-            visible: root.appWindow.selectedName !== "" && root.appWindow.analysisJobBridge !== null && root.appWindow.analysisJobBridge.canRetry
+            visible: window.selectedName !== "" && window.analysisJobBridge !== null && window.analysisJobBridge.canRetry
             enabled: visible
             text: "Retry selected analysis"
             Accessible.name: "Retry selected track analysis"
             Accessible.role: Accessible.Button
             Accessible.description: "Retry analysis for the selected Library track and replace stale visualization data when accepted."
             ToolTip.text: "Retry analysis for the selected Library track"
-            onClicked: root.appWindow.retryVisualizationAnalysis()
+            onClicked: window.retryVisualizationAnalysis()
         }
         Label {
             objectName: "visualizationPlaybackFeedback"
             text: visualizationCanvas.selectedPosition < 0
                 ? (visualizationCanvas.reducedMotion ? "Playback seek ready after selecting a static snapshot position" : "Playback seek ready after selecting a position")
-                : (root.appWindow.playbackBridge && root.appWindow.playbackBridge.state !== "Stopped"
+                : (window.playbackBridge && window.playbackBridge.state !== "Stopped"
                    ? "Selected " + Math.round(visualizationCanvas.selectedPosition * 100) + "% · seek uses accepted snapshot"
                    : "Selected " + Math.round(visualizationCanvas.selectedPosition * 100) + "% · start playback to seek")
-            Accessible.name: "Visualization playback feedback, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "Visualization playback feedback, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
-            Accessible.description: "Playback and seek readiness for the accepted waveform or FFT snapshot; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-            ToolTip.text: "Playback seek feedback for the accepted visualization snapshot; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            Accessible.description: "Playback and seek readiness for the accepted waveform or FFT snapshot; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+            ToolTip.text: "Playback seek feedback for the accepted visualization snapshot; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -579,45 +578,45 @@ ColumnLayout {
             text: visualizationCanvas.selectedSpectrumBin < 0
                 ? "FFT bin: none selected"
                 : "FFT bin " + visualizationCanvas.selectedSpectrumBin + " · magnitude " + Number(visualizationCanvas.renderedSpectrum[visualizationCanvas.selectedSpectrumBin]).toFixed(3)
-            Accessible.name: "FFT selection readout, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "FFT selection readout, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
             Accessible.description: "Selected FFT bin and its accepted spectrum magnitude; wheel and keyboard selection update this readout."
             ToolTip.text: "Selected FFT bin and accepted magnitude"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Label {
             objectName: "visualizationRecoveryAnnouncement"
-            text: root.appWindow.visualizationRecoveryAnnouncement
+            text: window.visualizationRecoveryAnnouncement
             visible: text !== ""
-            Accessible.name: "Visualization recovery announcement, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "Visualization recovery announcement, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
-            Accessible.description: "Live announcement for keyboard or pointer playback recovery actions; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+            Accessible.description: "Live announcement for keyboard or pointer playback recovery actions; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
             ToolTip.text: "Latest visualization playback recovery action"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Label {
             objectName: "visualizationDeviceRecoveryState"
-            text: root.appWindow.endpointSelectionBridge !== null && root.appWindow.endpointSelectionBridge.endpoints.length === 0
+            text: window.endpointSelectionBridge !== null && window.endpointSelectionBridge.endpoints.length === 0
                 ? "No output device detected · connect a device and refresh endpoints"
-                : (root.appWindow.captureMonitorBridge === null
+                : (window.captureMonitorBridge === null
                    ? "Capture permission/device bridge unavailable"
-                   : (root.appWindow.captureMonitorBridge.status === "Error"
+                   : (window.captureMonitorBridge.status === "Error"
                       ? "Capture retry failed · check permission and selected device"
-                      : (root.appWindow.captureMonitorBridge.status === "Reacquiring" ? "Capture reacquiring after a device transition" : "Capture device ready")))
-            Accessible.name: "Visualization device recovery state, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+                      : (window.captureMonitorBridge.status === "Reacquiring" ? "Capture reacquiring after a device transition" : "Capture device ready")))
+            Accessible.name: "Visualization device recovery state, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
-            Accessible.description: "Visible no-device, permission, retry-failure, and reacquisition guidance for visualization capture. " + (root.appWindow.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
-            ToolTip.text: "Capture device and permission recovery state; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            color: root.appWindow.captureMonitorBridge && root.appWindow.captureMonitorBridge.status === "Error" ? "#fca5a5" : root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            Accessible.description: "Visible no-device, permission, retry-failure, and reacquisition guidance for visualization capture. " + (window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
+            ToolTip.text: "Capture device and permission recovery state; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            color: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -625,16 +624,16 @@ ColumnLayout {
         Label {
             objectName: "visualizationPlaybackEpochFeedback"
             text: visualizationCanvas.playbackSnapshotAligned
-                ? "Playback aligned · epoch " + root.appWindow.playbackBridge.epoch + " · accepted snapshot seek available"
-                : (root.appWindow.visualizationSelectionResetReason !== ""
-                   ? "Playback snapshot cleared · " + root.appWindow.visualizationSelectionResetReason
+                ? "Playback aligned · epoch " + window.playbackBridge.epoch + " · accepted snapshot seek available"
+                : (window.visualizationSelectionResetReason !== ""
+                   ? "Playback snapshot cleared · " + window.visualizationSelectionResetReason
                    : "Playback source/epoch is not aligned with the accepted snapshot")
-            Accessible.name: "Visualization playback epoch feedback, " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
+            Accessible.name: "Visualization playback epoch feedback, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
             Accessible.role: Accessible.StaticText
-            Accessible.description: "Live playback source and epoch alignment for the accepted visualization snapshot; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-            ToolTip.text: "Playback source and epoch alignment for visualization seek; " + (root.appWindow.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            Accessible.description: "Live playback source and epoch alignment for the accepted visualization snapshot; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+            ToolTip.text: "Playback source and epoch alignment for visualization seek; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -648,8 +647,8 @@ ColumnLayout {
             Accessible.role: Accessible.StaticText
             Accessible.description: "The source, generation, and revision that selection and seek controls currently target."
             ToolTip.text: "Source identity and accepted analysis revision targeted by selection controls"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -664,8 +663,8 @@ ColumnLayout {
             Accessible.name: "Visualization data status"
             Accessible.role: Accessible.StaticText
             Accessible.description: text
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
@@ -676,10 +675,10 @@ ColumnLayout {
             Accessible.name: "Visualization data status: " + text
             Accessible.role: Accessible.StaticText
             Accessible.description: text
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
-            Layout.preferredHeight: root.appWindow.compactHeader ? 36 : 28
+            Layout.preferredHeight: window.compactHeader ? 36 : 28
             wrapMode: Text.WordWrap
         }
         Label {
@@ -691,8 +690,8 @@ ColumnLayout {
             Accessible.role: Accessible.StaticText
             Accessible.description: text
             ToolTip.text: "Data available in the selected waveform or FFT view"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
         }
@@ -714,8 +713,8 @@ ColumnLayout {
                     Accessible.role: Accessible.StaticText
                     Accessible.description: "Click the canvas or use Left/Right/Home/End to select a presentation position. " + text
                     ToolTip.text: "Current selected waveform/FFT position"
-                    color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-                    font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+                    color: window.themeForegrounds[window.selectedThemeIndex]
+                    font.pixelSize: window.compactHeader ? 12 : 14
                     Layout.preferredWidth: 240
                     wrapMode: Text.WordWrap
                 }
@@ -748,10 +747,10 @@ ColumnLayout {
                     Accessible.name: "Clear visualization position"
                     Accessible.role: Accessible.Button
                     Accessible.description: "Remove the selected waveform or FFT position. Escape, Enter, Space, right-click, and double-click provide equivalent recovery paths."
-                    contentItem: Text { text: parent.text; color: root.appWindow.themeBackgrounds[root.appWindow.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1 : 0.65 }
-                    background: Rectangle { color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]; radius: 5; opacity: parent.enabled ? 1 : 0.35 }
-                    implicitWidth: root.appWindow.compactHeader ? 104 : 128
-                    onClicked: root.appWindow.clearVisualizationPositionAndFocus()
+                    contentItem: Text { text: parent.text; color: window.themeBackgrounds[window.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1 : 0.65 }
+                    background: Rectangle { color: window.themeForegrounds[window.selectedThemeIndex]; radius: 5; opacity: parent.enabled ? 1 : 0.35 }
+                    implicitWidth: window.compactHeader ? 104 : 128
+                    onClicked: window.clearVisualizationPositionAndFocus()
                 }
                 Button {
                     objectName: "seekVisualizationSelection"
@@ -768,43 +767,43 @@ ColumnLayout {
                         ? "Seek playback to the selected waveform position using the available waveform sample span."
                         : "Select a waveform position and start playback before seeking."
                     ToolTip.text: enabled ? "Seek playback to the selected waveform position" : "Seeking requires an active playback source and waveform data"
-                    onClicked: root.appWindow.seekPlaybackToVisualizationPosition(visualizationCanvas.selectedPosition, visualizationCanvas.renderedWaveform.length)
+                    onClicked: window.seekPlaybackToVisualizationPosition(visualizationCanvas.selectedPosition, visualizationCanvas.renderedWaveform.length)
                 }
                 Button {
                     id: reopenSelectedPlayback
                     objectName: "reopenSelectedPlayback"
                     activeFocusOnTab: true
                     text: "Reopen selected"
-                    enabled: root.appWindow.playbackBridge !== null && root.appWindow.selectedAudioUrl.toString() !== ""
+                    enabled: window.playbackBridge !== null && window.selectedAudioUrl.toString() !== ""
                     Accessible.name: "Reopen selected Library track"
                     Accessible.role: Accessible.Button
                     Accessible.description: enabled
                         ? "Start or replace playback with the currently selected Library track at frame zero."
                         : "Select a Library track before reopening playback."
                     ToolTip.text: enabled ? "Reopen the selected Library track from the beginning" : "Select a Library track first"
-                    onClicked: { root.appWindow.reopenSelectedPlayback(); reopenSelectedPlayback.forceActiveFocus() }
+                    onClicked: { window.reopenSelectedPlayback(); reopenSelectedPlayback.forceActiveFocus() }
                 }
                 Button {
                     objectName: "resumeVisualizationPlayback"
                     activeFocusOnTab: true
                     text: "Resume playback"
-                    enabled: root.appWindow.playbackBridge !== null && root.appWindow.playbackBridge.state === "Paused"
+                    enabled: window.playbackBridge !== null && window.playbackBridge.state === "Paused"
                     Accessible.name: "Resume playback for visualization"
                     Accessible.role: Accessible.Button
                     Accessible.description: enabled ? "Resume playback while retaining the accepted visualization snapshot." : "Playback must be paused to resume it."
                     ToolTip.text: enabled ? "Resume playback without clearing the accepted snapshot" : "Resume is available when playback is paused"
-                    onClicked: root.appWindow.togglePlaybackPause()
+                    onClicked: window.togglePlaybackPause()
                 }
                 Button {
                     objectName: "stopVisualizationPlayback"
                     activeFocusOnTab: true
                     text: "Stop playback"
-                    enabled: root.appWindow.playbackBridge !== null && root.appWindow.playbackBridge.state !== "Stopped"
+                    enabled: window.playbackBridge !== null && window.playbackBridge.state !== "Stopped"
                     Accessible.name: "Stop playback and clear visualization"
                     Accessible.role: Accessible.Button
                     Accessible.description: enabled ? "Stop playback and clear the accepted visualization snapshot." : "Playback is already stopped."
                     ToolTip.text: enabled ? "Stop playback and clear the accepted visualization snapshot" : "Playback is already stopped"
-                    onClicked: root.appWindow.stopPlaybackWithRecovery("Playback stopped; accepted snapshot cleared.")
+                    onClicked: window.stopPlaybackWithRecovery("Playback stopped; accepted snapshot cleared.")
                 }
             }
         }
@@ -817,21 +816,21 @@ ColumnLayout {
             Accessible.role: Accessible.StaticText
             Accessible.description: text
             ToolTip.text: "Current accepted visualization generation and revision"
-            color: root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap
         }
         Label {
             objectName: "visualizationCaptureStatus"
-            text: root.appWindow.liveBridge.status === "Stopped" ? "Capture is stopped; start monitoring to populate the visualization." : "Capture is active; visualization updates from the current output stream."
+            text: window.liveBridge.status === "Stopped" ? "Capture is stopped; start monitoring to populate the visualization." : "Capture is active; visualization updates from the current output stream."
             Accessible.name: "Visualization capture status: " + text
             Accessible.role: Accessible.StaticText
             Accessible.description: text
             ToolTip.text: "Current capture state feeding waveform and FFT data"
-            color: root.appWindow.liveBridge.status === "Error" ? "#fca5a5" : root.appWindow.themeForegrounds[root.appWindow.selectedThemeIndex]
-            font.pixelSize: root.appWindow.compactHeader ? 12 : 14
+            color: window.liveBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
+            font.pixelSize: window.compactHeader ? 12 : 14
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             wrapMode: Text.WordWrap

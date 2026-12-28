@@ -12,8 +12,8 @@
     <file alias="SettingsPage.qml">qml/SettingsPage.qml</file>
     <file alias="AppDialogs.qml">qml/AppDialogs.qml</file>
     <file alias="AppShortcuts.qml">qml/AppShortcuts.qml</file>
-    <file alias="OverlayLogic.js">qml/OverlayLogic.js</file>
-    <file alias="LibraryLogic.js">qml/LibraryLogic.js</file>
+    <file alias="OverlayHelpers.qml">qml/OverlayHelpers.qml</file>
+    <file alias="LibraryHelpers.qml">qml/LibraryHelpers.qml</file>
     <file alias="qmldir">qml/qmldir</file>
     <file alias="qml/V2Tokens.qml">qml/V2Tokens.qml</file>
     <file alias="qml/ThemeTokens.qml">qml/ThemeTokens.qml</file>

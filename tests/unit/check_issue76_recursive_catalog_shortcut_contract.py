@@ -10,6 +10,7 @@ def main() -> None:
     assert 'objectName: "libraryRecursiveCatalogShortcut"' in QML
     assert 'sequence: "Ctrl+Alt+R"' in QML
     assert 'id: addFolderRecursively' in QML
-    assert 'onActivated: addFolderRecursively.click()' in QML
+    assert ('onActivated: addFolderRecursively.click()' in QML
+            or ('onActivated: window.requestLibraryRecursiveCatalog()' in QML and 'addFolderRecursively.click()' in QML))
     print("Issue #76 recursive catalog shortcut contract verified")
 if __name__ == "__main__": main()

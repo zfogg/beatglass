@@ -5,7 +5,10 @@ import QtQuick.Dialogs
 
 Item {
     id: root
-    required property var appWindow
+    required property var window
+    readonly property var addFolder: window && window.libraryPage ? window.libraryPage.addFolder : null
+    readonly property var addLibraryDirectory: window && window.settingsPage ? window.settingsPage.addLibraryDirectory : null
+    readonly property var openCapturePermissionRecovery: window && window.settingsPage ? window.settingsPage.openCapturePermissionRecovery : null
     visible: false
 
     property alias outputPickerDialog: outputPickerDialog
@@ -26,10 +29,10 @@ Item {
         title: "Choose output device"
         modal: true
         standardButtons: Dialog.Cancel
-        width: Math.min(root.appWindow.width - 48, 620)
+        width: Math.min(window.width - 48, 620)
         onOpened: {
             outputPickerSearch.forceActiveFocus()
-            if (root.appWindow.endpointSelectionBridge) root.appWindow.endpointSelectionBridge.refresh()
+            if (window.endpointSelectionBridge) window.endpointSelectionBridge.refresh()
         }
         contentItem: ColumnLayout {
             spacing: 8
@@ -44,7 +47,7 @@ Item {
             }
             Label {
                 objectName: "outputPickerState"
-                text: !root.appWindow.endpointSelectionBridge ? "Output discovery unavailable." : root.appWindow.endpointSelectionBridge.error !== "" ? "Permission or discovery error: " + root.appWindow.endpointSelectionBridge.error : root.appWindow.endpointSelectionBridge.endpoints.length === 0 ? "No output devices available. Check permissions, then refresh." : "Select an output device for monitor-only capture."
+                text: !window.endpointSelectionBridge ? "Output discovery unavailable." : window.endpointSelectionBridge.error !== "" ? "Permission or discovery error: " + window.endpointSelectionBridge.error : window.endpointSelectionBridge.endpoints.length === 0 ? "No output devices available. Check permissions, then refresh." : "Select an output device for monitor-only capture."
                 Accessible.name: "Output picker state"
                 Accessible.role: Accessible.StaticText
                 Layout.fillWidth: true
@@ -56,19 +59,19 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 220
                 clip: true
-                model: root.appWindow.endpointSelectionBridge ? root.appWindow.endpointSelectionBridge.endpoints : []
+                model: window.endpointSelectionBridge ? window.endpointSelectionBridge.endpoints : []
                 delegate: ItemDelegate {
                     required property var modelData
                     width: outputPickerList.width
                     visible: outputPickerSearch.text === "" || String(modelData.name).toLowerCase().indexOf(outputPickerSearch.text.toLowerCase()) >= 0
                     height: visible ? implicitHeight : 0
-                    text: String(modelData.name) + (modelData.default ? " · default" : "") + (root.appWindow.endpointSelectionBridge && root.appWindow.endpointSelectionBridge.selectedEndpoint === modelData.id ? " · selected" : "")
+                    text: String(modelData.name) + (modelData.default ? " · default" : "") + (window.endpointSelectionBridge && window.endpointSelectionBridge.selectedEndpoint === modelData.id ? " · selected" : "")
                     activeFocusOnTab: visible
                     Accessible.name: text
                     onClicked: {
-                        const accepted = root.appWindow.endpointSelectionBridge && root.appWindow.endpointSelectionBridge.select(modelData.id)
-                        root.appWindow.overlayCaptureEvidenceStale = true
-                        if (accepted && root.appWindow.captureMonitorBridge) root.appWindow.captureMonitorBridge.start()
+                        const accepted = window.endpointSelectionBridge && window.endpointSelectionBridge.select(modelData.id)
+                        window.overlayCaptureEvidenceStale = true
+                        if (accepted && window.captureMonitorBridge) window.captureMonitorBridge.start()
                         if (accepted) outputPickerDialog.close()
                     }
                 }
@@ -78,10 +81,10 @@ Item {
                 objectName: "refreshOutputPicker"
                 text: "Refresh devices"
                 activeFocusOnTab: true
-                enabled: root.appWindow.endpointSelectionBridge !== null
+                enabled: window.endpointSelectionBridge !== null
                 Accessible.name: "Refresh output devices"
                 Accessible.description: "Re-enumerate output devices after a permission change or device connection."
-                onClicked: root.appWindow.endpointSelectionBridge.refresh()
+                onClicked: window.endpointSelectionBridge.refresh()
             }
         }
     }
@@ -89,27 +92,27 @@ Item {
     ColorDialog {
         id: lowColorDialog
         title: "Choose low-frequency visualization color"
-        selectedColor: root.appWindow.visualizationLowColor
-        onAccepted: if (root.appWindow.themePreferencesBridge) root.appWindow.themePreferencesBridge.lowColor = selectedColor
+        selectedColor: window.visualizationLowColor
+        onAccepted: if (window.themePreferencesBridge) window.themePreferencesBridge.lowColor = selectedColor
     }
     ColorDialog {
         id: midColorDialog
         title: "Choose mid-frequency visualization color"
-        selectedColor: root.appWindow.visualizationMidColor
-        onAccepted: if (root.appWindow.themePreferencesBridge) root.appWindow.themePreferencesBridge.midColor = selectedColor
+        selectedColor: window.visualizationMidColor
+        onAccepted: if (window.themePreferencesBridge) window.themePreferencesBridge.midColor = selectedColor
     }
     ColorDialog {
         id: highColorDialog
         title: "Choose high-frequency visualization color"
-        selectedColor: root.appWindow.visualizationHighColor
-        onAccepted: if (root.appWindow.themePreferencesBridge) root.appWindow.themePreferencesBridge.highColor = selectedColor
+        selectedColor: window.visualizationHighColor
+        onAccepted: if (window.themePreferencesBridge) window.themePreferencesBridge.highColor = selectedColor
     }
 
     Timer {
         id: metadataRetryCooldown
         interval: 750
         repeat: false
-        onTriggered: root.appWindow.metadataRetryPending = false
+        onTriggered: window.metadataRetryPending = false
     }
 
     Timer {
@@ -117,10 +120,10 @@ Item {
         interval: 80
         repeat: true
         onTriggered: {
-            root.appWindow.addFolderScanProgress = Math.min(100, root.appWindow.addFolderScanProgress + 10)
-            if (root.appWindow.addFolderScanProgress >= 100) {
+            window.addFolderScanProgress = Math.min(100, window.addFolderScanProgress + 10)
+            if (window.addFolderScanProgress >= 100) {
                 stop()
-                root.appWindow.finishAddFolderScan()
+                window.finishAddFolderScan()
             }
         }
     }
@@ -128,13 +131,13 @@ Item {
     FolderDialog {
         id: addFolderPicker
         title: "Choose a music folder to add"
-        currentFolder: root.appWindow.browseFolder
+        currentFolder: window.browseFolder
         onAccepted: {
-            root.appWindow.pendingAddFolder = selectedFolder
-            root.appWindow.addFolderState = "ready"
+            window.pendingAddFolder = selectedFolder
+            window.addFolderState = "ready"
             addFolderDialog.open()
         }
-        onRejected: root.appWindow.libraryPage.addFolder.forceActiveFocus()
+        onRejected: addFolder.forceActiveFocus()
     }
 
     Dialog {
@@ -142,46 +145,46 @@ Item {
         objectName: "addFolderDialog"
         title: "Add a music folder"
         modal: true
-        width: Math.min(root.appWindow.width - 48, 620)
+        width: Math.min(window.width - 48, 620)
         contentItem: ColumnLayout {
             spacing: 12
             Label { text: "Choose a folder to index. Your files stay where they are."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            Label { objectName: "addFolderPath"; text: root.appWindow.urlToLocalPath(root.appWindow.pendingAddFolder); elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Selected folder: " + text }
+            Label { objectName: "addFolderPath"; text: window.urlToLocalPath(window.pendingAddFolder); elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Selected folder: " + text }
             Label {
                 objectName: "addFolderStatus"
-                text: root.appWindow.addFolderState === "scanning" ? "Scanning supported audio… " + root.appWindow.addFolderScanProgress + "%" : root.appWindow.addFolderState === "duplicate" ? "This folder is already in your Library." : root.appWindow.addFolderState === "error" ? "The folder could not be scanned. Check access and retry." : root.appWindow.addFolderState === "success" ? "Folder added successfully." : "Ready to scan"
+                text: window.addFolderState === "scanning" ? "Scanning supported audio… " + window.addFolderScanProgress + "%" : window.addFolderState === "duplicate" ? "This folder is already in your Library." : window.addFolderState === "error" ? "The folder could not be scanned. Check access and retry." : window.addFolderState === "success" ? "Folder added successfully." : "Ready to scan"
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
                 Accessible.role: Accessible.StaticText
                 Accessible.name: "Add folder status: " + text
             }
-            ProgressBar { objectName: "addFolderProgress"; from: 0; to: 100; value: root.appWindow.addFolderScanProgress; visible: root.appWindow.addFolderState === "scanning"; Layout.fillWidth: true }
+            ProgressBar { objectName: "addFolderProgress"; from: 0; to: 100; value: window.addFolderScanProgress; visible: window.addFolderState === "scanning"; Layout.fillWidth: true }
             Label { text: "Beatglass indexes supported audio and builds local waveform/FFT metadata. It never moves, tags, or overwrites your files."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             RowLayout {
                 Layout.fillWidth: true
                 Button {
                     id: addFolderConfirm
                     objectName: "addFolderConfirm"
-                    text: root.appWindow.addFolderState === "duplicate" ? "Choose another" : "Add folder"
-                    enabled: root.appWindow.addFolderState === "ready" || root.appWindow.addFolderState === "duplicate" || root.appWindow.addFolderState === "error"
-                    onClicked: root.appWindow.addFolderState === "duplicate" ? addFolderPicker.open() : root.appWindow.startAddFolderScan()
+                    text: window.addFolderState === "duplicate" ? "Choose another" : "Add folder"
+                    enabled: window.addFolderState === "ready" || window.addFolderState === "duplicate" || window.addFolderState === "error"
+                    onClicked: window.addFolderState === "duplicate" ? addFolderPicker.open() : window.startAddFolderScan()
                 }
                 Button {
                     id: addFolderRetry
                     objectName: "addFolderRetry"
                     text: "Retry"
-                    visible: root.appWindow.addFolderState === "error"
-                    onClicked: { root.appWindow.addFolderState = "ready"; root.appWindow.startAddFolderScan() }
+                    visible: window.addFolderState === "error"
+                    onClicked: { window.addFolderState = "ready"; window.startAddFolderScan() }
                 }
                 Button {
                     id: addFolderCancel
                     objectName: "addFolderCancel"
-                    text: root.appWindow.addFolderState === "scanning" ? "Cancel scan" : "Cancel"
+                    text: window.addFolderState === "scanning" ? "Cancel scan" : "Cancel"
                     onClicked: {
                         addFolderScanTimer.stop()
-                        root.appWindow.addFolderState = "ready"
+                        window.addFolderState = "ready"
                         addFolderDialog.close()
-                        root.appWindow.libraryPage.addFolder.forceActiveFocus()
+                        window.libraryPage.addFolder.forceActiveFocus()
                     }
                 }
             }
@@ -194,10 +197,10 @@ Item {
         objectName: "removeFolderDialog"
         title: "Remove Library directory?"
         modal: true
-        width: Math.min(root.appWindow.width - 48, 560)
+        width: Math.min(window.width - 48, 560)
         contentItem: ColumnLayout {
             spacing: 12
-            Label { objectName: "removeFolderPath"; text: root.appWindow.pendingRemoveFolder; elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Directory to remove: " + text }
+            Label { objectName: "removeFolderPath"; text: window.pendingRemoveFolder; elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Directory to remove: " + text }
             Label { text: "This removes the directory from Beatglass's scan list. Source audio and files are not changed."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             RowLayout {
                 Layout.fillWidth: true
@@ -207,13 +210,13 @@ Item {
                     text: "Remove directory"
                     onClicked: {
                         if (typeof libraryPreferences !== "undefined") {
-                            for (const entry of libraryPreferences.roots)
-                                if (entry.path === root.appWindow.pendingRemoveFolder)
-                                    libraryPreferences.removeFolder(entry.sourceId)
+                            for (const root of libraryPreferences.roots)
+                                if (root.path === window.pendingRemoveFolder)
+                                    libraryPreferences.removeFolder(root.sourceId)
                         }
-                        root.appWindow.announceVisualizationRecovery("Library directory removed; remaining directories stay configured.")
+                        window.announceVisualizationRecovery("Library directory removed; remaining directories stay configured.")
                         removeFolderDialog.close()
-                        root.appWindow.settingsPage.addLibraryDirectory.forceActiveFocus()
+                        window.settingsPage.addLibraryDirectory.forceActiveFocus()
                     }
                 }
                 Button {
@@ -222,16 +225,13 @@ Item {
                     text: "Cancel"
                     onClicked: {
                         removeFolderDialog.close()
-                        root.appWindow.settingsPage.addLibraryDirectory.forceActiveFocus()
+                        window.settingsPage.addLibraryDirectory.forceActiveFocus()
                     }
                 }
             }
         }
         onOpened: removeFolderCancel.forceActiveFocus()
-        onRejected: {
-            removeFolderDialog.close()
-            root.appWindow.settingsPage.addLibraryDirectory.forceActiveFocus()
-        }
+        onRejected: { removeFolderDialog.close(); addLibraryDirectory.forceActiveFocus() }
     }
 
     Dialog {
@@ -239,18 +239,18 @@ Item {
         objectName: "capturePermissionDialog"
         title: "Capture access and recovery"
         modal: true
-        width: Math.min(root.appWindow.width - 48, 620)
+        width: Math.min(window.width - 48, 620)
         contentItem: ColumnLayout {
             spacing: 12
             Label {
                 objectName: "capturePermissionStatus"
-                text: root.appWindow.endpointSelectionBridge && root.appWindow.endpointSelectionBridge.status.indexOf("Error") >= 0 ? "Capture access or endpoint discovery needs attention." : "Capture access is required for live monitoring."
+                text: window.endpointSelectionBridge && window.endpointSelectionBridge.status.indexOf("Error") >= 0 ? "Capture access or endpoint discovery needs attention." : "Capture access is required for live monitoring."
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
                 Accessible.role: Accessible.StaticText
             }
             Label {
-                text: root.appWindow.settingsPage ? root.appWindow.settingsPage.permissionGuidance.text : ""
+                text: window.settingsPage ? window.settingsPage.permissionGuidance.text : ""
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -261,10 +261,10 @@ Item {
                     objectName: "capturePermissionRetry"
                     text: "Retry capture"
                     onClicked: {
-                        if (root.appWindow.endpointSelectionBridge) root.appWindow.endpointSelectionBridge.refresh()
-                        if (root.appWindow.captureMonitorBridge && root.appWindow.captureMonitorBridge.start) root.appWindow.captureMonitorBridge.start()
+                        if (window.endpointSelectionBridge) window.endpointSelectionBridge.refresh()
+                        if (window.captureMonitorBridge && window.captureMonitorBridge.start) window.captureMonitorBridge.start()
                         capturePermissionDialog.close()
-                        root.appWindow.settingsPage.openOutputPicker.forceActiveFocus()
+                        window.settingsPage.openOutputPicker.forceActiveFocus()
                     }
                 }
                 Button {
@@ -273,31 +273,28 @@ Item {
                     text: "Cancel"
                     onClicked: {
                         capturePermissionDialog.close()
-                        root.appWindow.settingsPage.openCapturePermissionRecovery.forceActiveFocus()
+                        window.settingsPage.openCapturePermissionRecovery.forceActiveFocus()
                     }
                 }
             }
         }
         onOpened: capturePermissionCancel.forceActiveFocus()
-        onRejected: {
-            capturePermissionDialog.close()
-            root.appWindow.settingsPage.openCapturePermissionRecovery.forceActiveFocus()
-        }
+        onRejected: { capturePermissionDialog.close(); openCapturePermissionRecovery.forceActiveFocus() }
     }
 
     FolderDialog {
         id: folderPicker
         title: "Choose a folder to browse"
-        currentFolder: root.appWindow.browseFolder
+        currentFolder: window.browseFolder
         onAccepted: {
-            root.appWindow.browseFolder = selectedFolder
-            if (typeof libraryPreferences !== "undefined") libraryPreferences.addFolder(root.appWindow.urlToLocalPath(selectedFolder))
-            root.appWindow.catalogDiagnostic = ""
-            root.appWindow.libraryPage.search.text = ""
-            root.appWindow.recursiveCatalogActive = false
-            root.appWindow.recursiveCatalogRows = []
-            root.appWindow.resetLibraryBrowserSelection("Library folder selected; choose an audio file to inspect or analyze.")
+            window.browseFolder = selectedFolder
+            if (typeof libraryPreferences !== "undefined") libraryPreferences.addFolder(window.urlToLocalPath(selectedFolder))
+            window.catalogDiagnostic = ""
+            window.libraryPage.search.text = ""
+            window.recursiveCatalogActive = false
+            window.recursiveCatalogRows = []
+            window.resetLibraryBrowserSelection("Library folder selected; choose an audio file to inspect or analyze.")
         }
-        onRejected: root.appWindow.handleLibraryFolderChooserRejected()
+        onRejected: window.handleLibraryFolderChooserRejected()
     }
 }

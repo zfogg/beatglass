@@ -3,11 +3,10 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Qt.labs.folderlistmodel
 import "." as BeatglassDesign
-import "OverlayLogic.js" as OverlayLogic
-import "LibraryLogic.js" as LibraryLogic
 
 ApplicationWindow {
     id: window
+    readonly property var appRoot: window
     objectName: "mainWindow"
 
     property alias unlockOverlay: djPage.clickThroughToggle
@@ -16,6 +15,13 @@ ApplicationWindow {
     property alias appHeader: appHeader
     property alias djOverlay: djOverlay
     property alias libraryPage: libraryPage
+    readonly property var cacheMode: libraryPage ? libraryPage.cacheMode : null
+    readonly property var search: libraryPage ? libraryPage.search : null
+    readonly property var browser: libraryPage ? libraryPage.browser : null
+    readonly property var overlayDisplay: djPage ? djPage.overlayDisplay : null
+    readonly property var resumeOverlayRecovery: djPage ? djPage.resumeOverlayRecovery : null
+    readonly property var overlaySettingsRetentionReviewAction: djPage ? djPage.overlaySettingsRetentionReviewAction : null
+    readonly property var retryOverlay: djPage ? djPage.retryOverlay : null
     property alias djPage: djPage
     property alias settingsPage: settingsPage
     property alias dialogs: dialogs
@@ -175,7 +181,7 @@ ApplicationWindow {
         && libraryPage.cacheMode.acceptableInput
     property bool analysisCacheIdentityDirty: libraryPage && libraryPage.cacheEngine && libraryPage.cacheConfig && libraryPage.cacheMode
         && libraryPage.cacheEngine.text !== "" && libraryPage.cacheConfig.text !== ""
-        && (libraryPage.cacheMode.currentText === "offline" || libraryPage.cacheMode.currentText === "live")
+        && (cacheMode.text === "offline" || cacheMode.text === "live")
     readonly property int recursiveAudioResultCount: {
         let count = 0
         for (let i = 0; i < recursiveCatalogRows.length; ++i)
@@ -253,24 +259,30 @@ ApplicationWindow {
     }
 
     // --- Library, playback & visualization helpers ---
-    function urlToLocalPath(u) { return LibraryLogic.urlToLocalPath(u) }
-    function localFolderUrl(path) { return LibraryLogic.localFolderUrl(path) }
-    function configuredLibraryFolders() { return LibraryLogic.configuredLibraryFolders(window) }
-    function refreshCatalog() { LibraryLogic.refreshCatalog(window) }
-    function scanConfiguredLibraryFolders() { return LibraryLogic.scanConfiguredLibraryFolders(window) }
-    function startAddFolderScan() { LibraryLogic.startAddFolderScan(window) }
-    function finishAddFolderScan() { LibraryLogic.finishAddFolderScan(window) }
-    function resetLibraryBrowserSelection(message) { LibraryLogic.resetLibraryBrowserSelection(window, message) }
-    function returnFromRecursiveResults() { LibraryLogic.returnFromRecursiveResults(window) }
+    readonly property var urlToLocalPath: (u) => libraryHelpers.urlToLocalPath(u)
+    readonly property var localFolderUrl: (path) => libraryHelpers.localFolderUrl(path)
+    readonly property var configuredLibraryFolders: () => libraryHelpers.configuredLibraryFolders()
+    readonly property var refreshCatalog: () => libraryHelpers.refreshCatalog()
+    readonly property var scanConfiguredLibraryFolders: () => libraryHelpers.scanConfiguredLibraryFolders()
+    readonly property var startAddFolderScan: () => libraryHelpers.startAddFolderScan()
+    readonly property var finishAddFolderScan: () => libraryHelpers.finishAddFolderScan()
+    readonly property var resetLibraryBrowserSelection: (message) => libraryHelpers.resetLibraryBrowserSelection(message)
+    readonly property var returnFromRecursiveResults: () => libraryHelpers.returnFromRecursiveResults()
     function returnLibraryFromRecursiveShortcut() { navigation.currentIndex = 0; window.returnFromRecursiveResults() }
-    function navigateLibraryParentFolder() { LibraryLogic.navigateLibraryParentFolder(window) }
+    readonly property var navigateLibraryParentFolder: () => libraryHelpers.navigateLibraryParentFolder()
     function openLibraryFolderChooser() { window.announceVisualizationRecovery("Add a Library folder dialog opened."); dialogs.folderPicker.open(); libraryPage.chooseFolder.forceActiveFocus() }
     function handleLibraryFolderChooserRejected() { window.announceVisualizationRecovery("Library folder selection canceled; the current folder remains open."); libraryPage.chooseFolder.forceActiveFocus() }
-    function toggleLibrarySort(target) { navigation.currentIndex = 0; window.sortDescending = !window.sortDescending; libraryPage.browser.currentIndex = -1; window.announceVisualizationRecovery("Library sorted by file name in " + (window.sortDescending ? "descending" : "ascending") + " order."); target.forceActiveFocus() }
+    function toggleLibrarySort(target) {
+        navigation.currentIndex = 0
+        window.sortDescending = !window.sortDescending
+        browser.currentIndex = -1
+        window.announceVisualizationRecovery("Library sorted by file name in " + (window.sortDescending ? "descending" : "ascending") + " order.")
+        target.forceActiveFocus()
+    }
     function focusLibrarySortControl() { navigation.currentIndex = 0; libraryPage.sortOrder.forceActiveFocus(); window.announceVisualizationRecovery("Library sort control focused; activate to reverse name order.") }
-    function clearLibraryFilter(target) { libraryPage.search.text = ""; target.forceActiveFocus(); window.announceVisualizationRecovery("Library filter cleared; " + files.count + " folder entries are visible.") }
-    function clearLibrarySelectionAndFilter(target) { window.clearSelectedAudio(); libraryPage.search.text = ""; libraryPage.browser.currentIndex = -1; target.forceActiveFocus(); window.announceVisualizationRecovery("Library selection and filter cleared; all folder entries are visible.") }
-    function focusLibraryFilter(message) { libraryPage.search.forceActiveFocus(); libraryPage.search.selectAll(); window.announceVisualizationRecovery(message === undefined ? "Library filter focused." : message) }
+    function clearLibraryFilter(target) { search.text = ""; target.forceActiveFocus(); window.announceVisualizationRecovery("Library filter cleared; " + files.count + " folder entries are visible.") }
+    function clearLibrarySelectionAndFilter(target) { window.clearSelectedAudio(); search.text = ""; browser.currentIndex = -1; target.forceActiveFocus(); window.announceVisualizationRecovery("Library selection and filter cleared; all folder entries are visible.") }
+    function focusLibraryFilter(message) { search.forceActiveFocus(); search.selectAll(); window.announceVisualizationRecovery(message === undefined ? "Library filter focused." : message) }
     function focusLibraryResults() { navigation.currentIndex = 0; if (window.recursiveCatalogActive) { libraryPage.recursiveResultsView.forceActiveFocus(); window.announceVisualizationRecovery("Recursive Library results focused.") } else { libraryPage.browser.forceActiveFocus(); window.announceVisualizationRecovery("Library folder results focused.") } }
     function focusLibraryFolderChooser() { navigation.currentIndex = 0; libraryPage.chooseFolder.forceActiveFocus(); window.announceVisualizationRecovery("Library folder chooser focused.") }
     function focusLibraryRecursiveAction() { navigation.currentIndex = 0; libraryPage.addFolderRecursively.forceActiveFocus(); window.announceVisualizationRecovery("Library recursive catalog action focused.") }
@@ -292,7 +304,7 @@ ApplicationWindow {
     function reopenLibrarySelectionFromShortcut() { const accepted = window.reopenSelectedLibraryTrack(); libraryPage.playbackCard.reopenSelectedPlayback.forceActiveFocus(); return accepted }
     function playLibrarySelectionFromShortcut() { const accepted = window.playSelectedLibraryTrack(); libraryPage.playbackCard.playSelectedTrack.forceActiveFocus(); return accepted }
     function analyzeLibrarySelectionFromShortcut() { const accepted = window.analysisJobBridge.submitSelectedFile(window.urlToLocalPath(window.selectedAudioUrl)); if (accepted) window.clearVisualizationForCaptureState("Analysis queued; previous visualization evidence is stale until fresh accepted analysis."); window.announceVisualizationRecovery(accepted ? "Selected audio analysis queued." : "Selected audio analysis could not be queued; check the source and retry."); libraryPage.analyzeSelectedAudio.forceActiveFocus(); return accepted }
-    function activateLibraryFocusedEntry() { window.activateEntry(libraryPage.browser.currentIndex); window.announceVisualizationRecovery("Activated the focused Library entry."); libraryPage.browser.forceActiveFocus() }
+    function activateLibraryFocusedEntry() { window.activateEntry(browser.currentIndex); window.announceVisualizationRecovery("Activated the focused Library entry."); browser.forceActiveFocus() }
     function requestLibraryRecursiveCatalog() { libraryPage.addFolderRecursively.click() }
     function focusLibraryBatchProgress() { navigation.currentIndex = 0; libraryPage.analysisBatchProgressBar.forceActiveFocus(); window.announceVisualizationRecovery("Library analysis batch progress focused.") }
     function focusLibraryBatchResult() { navigation.currentIndex = 0; libraryPage.analysisBatchLastResult.forceActiveFocus(); window.announceVisualizationRecovery("Library analysis batch result focused.") }
@@ -307,11 +319,11 @@ ApplicationWindow {
         if (window.catalogDiagnostic !== "") return "This folder could not be read: " + window.catalogDiagnostic
         return "No matching audio files or folders. Try a different search or choose another folder."
     }
-    function playSelectedLibraryTrack() { return LibraryLogic.playSelectedLibraryTrack(window) }
-    function reopenSelectedLibraryTrack() { return LibraryLogic.reopenSelectedLibraryTrack(window) }
-    function activateEntry(index) { LibraryLogic.activateEntry(window, index) }
-    function clearSelectedAudio() { LibraryLogic.clearSelectedAudio(window) }
-    function clearVisualizationForCaptureState(reason) { LibraryLogic.clearVisualizationForCaptureState(window, reason) }
+    readonly property var playSelectedLibraryTrack: () => libraryHelpers.playSelectedLibraryTrack()
+    readonly property var reopenSelectedLibraryTrack: () => libraryHelpers.reopenSelectedLibraryTrack()
+    readonly property var activateEntry: (index) => libraryHelpers.activateEntry(index)
+    readonly property var clearSelectedAudio: () => libraryHelpers.clearSelectedAudio()
+    readonly property var clearVisualizationForCaptureState: (reason) => libraryHelpers.clearVisualizationForCaptureState(reason)
     function announceVisualizationRecovery(message) { window.visualizationRecoveryAnnouncement = message; if (djPage && djPage.visualizationPanel && djPage.visualizationPanel.visualizationCanvas) djPage.visualizationPanel.visualizationCanvas.forceActiveFocus() }
     function announceCaptureRecoveryState(message) {
         if (window.overlayCaptureEvidenceStale && message.indexOf("native recovery completes") < 0)
@@ -322,104 +334,104 @@ ApplicationWindow {
         window.clearVisualizationForCaptureState(message)
         window.announceVisualizationRecovery(message)
     }
-    function retryVisualizationAnalysis() { return LibraryLogic.retryVisualizationAnalysis(window) }
+    readonly property var retryVisualizationAnalysis: () => libraryHelpers.retryVisualizationAnalysis()
     function clearVisualizationPositionAndFocus() { const c = djPage.visualizationPanel.visualizationCanvas; c.selectedPosition = -1; c.selectedSpectrumBin = -1; c.requestPaint(); c.forceActiveFocus() }
-    function visualizationPositionToFrame(position, durationFrames) { return LibraryLogic.visualizationPositionToFrame(position, durationFrames) }
-    function seekPlaybackToVisualizationPosition(position, durationFrames) { return LibraryLogic.seekPlaybackToVisualizationPosition(window, position, durationFrames) }
-    function stopPlaybackWithRecovery(message) { return LibraryLogic.stopPlaybackWithRecovery(window, message) }
-    function togglePlaybackPause() { return LibraryLogic.togglePlaybackPause(window) }
-    function refreshPlaybackOutputs() { return LibraryLogic.refreshPlaybackOutputs(window) }
-    function playbackDeviceIdAt(index, label) { return LibraryLogic.playbackDeviceIdAt(index, label) }
-    function startNativePlaybackOutput() { return LibraryLogic.startNativePlaybackOutput(window) }
-    function reopenSelectedPlayback() { return LibraryLogic.reopenSelectedPlayback(window) }
-    function retryNativePlaybackOutput() { return LibraryLogic.retryNativePlaybackOutput(window) }
-    function syncVisualizationSelectionFromPlayback(frame, durationFrames) { return LibraryLogic.syncVisualizationSelectionFromPlayback(window, frame, durationFrames) }
+    readonly property var visualizationPositionToFrame: (position, durationFrames) => libraryHelpers.visualizationPositionToFrame(position, durationFrames)
+    readonly property var seekPlaybackToVisualizationPosition: (position, durationFrames) => libraryHelpers.seekPlaybackToVisualizationPosition(position, durationFrames)
+    readonly property var stopPlaybackWithRecovery: (message) => libraryHelpers.stopPlaybackWithRecovery(message)
+    readonly property var togglePlaybackPause: () => libraryHelpers.togglePlaybackPause()
+    readonly property var refreshPlaybackOutputs: () => libraryHelpers.refreshPlaybackOutputs()
+    readonly property var playbackDeviceIdAt: (index, label) => libraryHelpers.playbackDeviceIdAt(index, label)
+    readonly property var startNativePlaybackOutput: () => libraryHelpers.startNativePlaybackOutput()
+    readonly property var reopenSelectedPlayback: () => libraryHelpers.reopenSelectedPlayback()
+    readonly property var retryNativePlaybackOutput: () => libraryHelpers.retryNativePlaybackOutput()
+    readonly property var syncVisualizationSelectionFromPlayback: (frame, durationFrames) => libraryHelpers.syncVisualizationSelectionFromPlayback(frame, durationFrames)
 
     // --- Overlay helpers ---
-    function transitionCaptureEvidence(stale, message, focusTarget) { return OverlayLogic.transitionCaptureEvidence(window, stale, message, focusTarget) }
-    function focusOverlayAvailabilityRecovery(message, target) { return OverlayLogic.focusOverlayAvailabilityRecovery(window, message, target) }
-    function focusOverlayBridgeSettingsFailure(message, target) { return OverlayLogic.focusOverlayBridgeSettingsFailure(window, message, target) }
-    function focusOverlayRestoredState(message, target) { return OverlayLogic.focusOverlayRestoredState(window, message, target) }
-    function focusOverlayHiddenState(message, target) { return OverlayLogic.focusOverlayHiddenState(window, message, target) }
-    function focusOverlayRestoreFailure(message, target) { return OverlayLogic.focusOverlayRestoreFailure(window, message, target) }
-    function focusOverlayUnlockState(message, target) { return OverlayLogic.focusOverlayUnlockState(window, message, target) }
-    function focusOverlaySettingsRecoveryFailure(message, target) { return OverlayLogic.focusOverlaySettingsRecoveryFailure(window, message, target) }
-    function focusOverlayAttachFailure(message) { return OverlayLogic.focusOverlayAttachFailure(window, message) }
-    function focusOverlayCaptureStartupFailure() { return OverlayLogic.focusOverlayCaptureStartupFailure(window) }
-    function focusOverlayRecoveryAction(message) { return OverlayLogic.focusOverlayRecoveryAction(window, message) }
-    function restoreOverlayDisplaySelectionFromBridge() { return OverlayLogic.restoreOverlayDisplaySelectionFromBridge(window) }
-    function restoreOverlayVisualStateFromBridge() { return OverlayLogic.restoreOverlayVisualStateFromBridge(window) }
-    function syncOverlaySizePreferenceFromGeometry(geometry) { return OverlayLogic.syncOverlaySizePreferenceFromGeometry(window, geometry) }
-    function syncOverlayGeometryStateFromBridge() { return OverlayLogic.syncOverlayGeometryStateFromBridge(window) }
-    function syncOverlaySettingsStateFromBridge() { return OverlayLogic.syncOverlaySettingsStateFromBridge(window) }
-    function syncOverlaySettingsFromBridge() { return OverlayLogic.syncOverlaySettingsFromBridge(window) }
-    function reapplyOverlayVisualState() { return OverlayLogic.restoreOverlayVisualStateFromBridge(window) }
-    function markOverlayRecoveryStale(reason) { OverlayLogic.markOverlayRecoveryStale(window, reason) }
-    function restoreOverlayFallbackControls(reason) { OverlayLogic.restoreOverlayFallbackControls(window, reason) }
-    function showOverlayAndHideControls() { return OverlayLogic.showOverlayAndHideControls(window) }
-    function unlockOverlayAndRestoreFocus() { return OverlayLogic.unlockOverlayAndRestoreFocus(window) }
-    function reapplyOverlaySettingsAndRestore() { return OverlayLogic.reapplyOverlaySettingsAndRestore(window) }
-    function focusOverlayReapplyShortcut() { return OverlayLogic.focusOverlayReapplyShortcut(window) }
-    function handleOverlayReapplyAction() { return OverlayLogic.handleOverlayReapplyButtonAction(window) }
-    function handleOverlayReapplyButtonAction() { return OverlayLogic.handleOverlayReapplyButtonAction(window) }
-    function handleOverlayUnlockAction() { return OverlayLogic.handleOverlayUnlockAction(window) }
-    function focusOverlaySummaryReviewShortcut() { return OverlayLogic.focusOverlaySummaryReviewShortcut(window) }
-    function focusOverlayUnlockShortcut() { return OverlayLogic.focusOverlayUnlockShortcut(window) }
-    function focusOverlayShowShortcut() { return OverlayLogic.focusOverlayShowShortcut(window) }
-    function focusOverlayHideShortcut() { return OverlayLogic.focusOverlayHideShortcut(window) }
-    function focusOverlaySizeShortcut() { return OverlayLogic.focusOverlaySizeShortcut(window) }
-    function focusOverlayClickThroughShortcut() { return OverlayLogic.focusOverlayClickThroughShortcut(window) }
-    function focusOverlayOpacityShortcut() { return OverlayLogic.focusOverlayOpacityShortcut(window) }
-    function handleOverlayOpacityResetResult(applied, resetOpacity) { OverlayLogic.handleOverlayOpacityResetResult(window, applied, resetOpacity) }
-    function handleOverlayOpacityResetAction(resetOpacity) { return OverlayLogic.handleOverlayOpacityResetAction(window, resetOpacity) }
-    function handleOverlaySizeShortcut() { return OverlayLogic.handleOverlaySizeShortcut(window) }
-    function openOverlayCalibration() { return OverlayLogic.openOverlayCalibration(window) }
-    function rollbackOverlayCalibration() { return OverlayLogic.rollbackOverlayCalibration(window) }
-    function saveOverlayCalibration() { return OverlayLogic.saveOverlayCalibration(window) }
-    function focusOverlayOpacityEditRecovery(message) { return OverlayLogic.focusOverlayOpacityEditRecovery(window, message) }
-    function focusOverlayDisplaySelectionRecovery(message) { return OverlayLogic.focusOverlayDisplaySelectionRecovery(window, message) }
-    function focusOverlayDisplayRecoveryFailure(message, target) { return OverlayLogic.focusOverlayDisplayRecoveryFailure(window, message, target) }
-    function focusOverlaySizeRecovery(message) { return OverlayLogic.focusOverlaySizeRecovery(window, message) }
-    function handleOverlayClickThroughButtonAction(requestedClickThrough) { return OverlayLogic.handleOverlayClickThroughButtonAction(window, requestedClickThrough) }
-    function handleOverlayClickThroughShortcutAction() { return OverlayLogic.handleOverlayClickThroughShortcutAction(window) }
-    function handleOverlayClickThroughShortcut() { return OverlayLogic.handleOverlayClickThroughShortcutAction(window) }
-    function handleOverlayRetryShortcutAction() { return OverlayLogic.handleOverlayRetryShortcutAction(window) }
-    function handleOverlayRetryShortcut() { return OverlayLogic.handleOverlayRetryShortcutAction(window) }
-    function handleOverlayRetryAction() { return OverlayLogic.handleOverlayRetryAction(window) }
-    function handleOverlayRetryButtonAction() { return OverlayLogic.handleOverlayRetryButtonAction(window) }
-    function handleOverlayShowButtonAction() { return OverlayLogic.handleOverlayShowButtonAction(window) }
-    function handleOverlayShowAction() { return OverlayLogic.handleOverlayShowAction(window) }
-    function focusOverlayDisplayShortcut() { return OverlayLogic.focusOverlayDisplayShortcut(window) }
-    function focusOverlayRetryShortcut() { return OverlayLogic.focusOverlayRetryShortcut(window) }
-    function handleOverlayResumeShortcut() { return OverlayLogic.handleOverlayResumeShortcut(window) }
-    function handleOverlayResumeRecoveryAction() { return OverlayLogic.handleOverlayResumeRecoveryAction(window) }
-    function handleOverlayClearSafeModeShortcut() { return OverlayLogic.handleOverlayClearSafeModeShortcut(window) }
-    function handleOverlayClearSafeModeAction() { return OverlayLogic.handleOverlayClearSafeModeAction(window) }
-    function handleOverlayStopShortcut() { return OverlayLogic.handleOverlayStopShortcut(window) }
-    function handleOverlayStopRecoveryAction() { return OverlayLogic.handleOverlayStopRecoveryAction(window) }
-    function handleOverlayPausedPageShortcut() { return OverlayLogic.focusOverlayRecoveryAction(window, "Paused overlay recovery page opened; Resume recovery is ready. Live evidence remains stale until fresh capture arrives.") }
-    function handleOverlayPausedFocusShortcut() { return OverlayLogic.focusOverlayRecoveryAction(window, "Paused overlay recovery; Resume recovery focused. Live evidence remains stale until fresh capture arrives.") }
-    function handleOverlayHideToggleShortcut() { return OverlayLogic.handleOverlayHideToggleShortcut(window) }
-    function handleOverlayRestoreAction() { return OverlayLogic.handleOverlayRestoreButtonAction(window) }
-    function handleOverlayRestoreButtonAction() { return OverlayLogic.handleOverlayRestoreButtonAction(window) }
-    function handleOverlayHideAction() { return OverlayLogic.handleOverlayHideAction(window) }
-    function recoverOverlayAfterDisplayChange() { return OverlayLogic.recoverOverlayAfterDisplayChange(window) }
-    function forgetUnavailableOverlayDisplay() { OverlayLogic.forgetUnavailableOverlayDisplay(window) }
-    function persistOverlayDisplaySelection(index, name) { return OverlayLogic.persistOverlayDisplaySelection(window, index, name) }
-    function hideOverlayAndRestoreControls() { OverlayLogic.hideOverlayAndRestoreControls(window) }
-    function focusOverlayRecoveryPauseState(message, target) { return OverlayLogic.focusOverlayRecoveryPauseState(window, message, target) }
-    function resetOverlayRecoveryAttempts() { OverlayLogic.resetOverlayRecoveryAttempts(window) }
-    function stopOverlayRecoveryAttempts() { OverlayLogic.stopOverlayRecoveryAttempts(window) }
-    function focusOverlayPulseStatus() { OverlayLogic.focusOverlayPulseStatus(window) }
-    function focusOverlayNoDisplayRecovery() { return OverlayLogic.focusOverlayNoDisplayRecovery(window) }
-    function handleOverlayInteractionStateChanged() { OverlayLogic.handleOverlayInteractionStateChanged(window) }
-    function handleOverlayOpacityChanged() { OverlayLogic.handleOverlayOpacityChanged(window) }
-    function handleOverlaySizeChangeResult(resized, nextIndex) { OverlayLogic.handleOverlaySizeChangeResult(window, resized, nextIndex) }
-    function handleOverlayGeometryRecovery() { OverlayLogic.handleOverlayGeometryRecovery(window) }
-    function focusOverlayDisplayLoss() { return OverlayLogic.focusOverlayDisplayLoss(window) }
-    function announceOverlayGeometryState() { return OverlayLogic.announceOverlayGeometryState(window) }
-    function focusOverlayGeometrySyncFailure() { return OverlayLogic.focusOverlayGeometrySyncFailure(window) }
-    function focusOverlayDisplaySelectionRequired() { return OverlayLogic.focusOverlayDisplaySelectionRequired(window) }
+    readonly property var transitionCaptureEvidence: (stale, message, focusTarget) => overlayHelpers.transitionCaptureEvidence(stale, message, focusTarget)
+    readonly property var focusOverlayAvailabilityRecovery: (message, target) => overlayHelpers.focusOverlayAvailabilityRecovery(message, target)
+    readonly property var focusOverlayBridgeSettingsFailure: (message, target) => overlayHelpers.focusOverlayBridgeSettingsFailure(message, target)
+    readonly property var focusOverlayRestoredState: (message, target) => overlayHelpers.focusOverlayRestoredState(message, target)
+    readonly property var focusOverlayHiddenState: (message, target) => overlayHelpers.focusOverlayHiddenState(message, target)
+    readonly property var focusOverlayRestoreFailure: (message, target) => overlayHelpers.focusOverlayRestoreFailure(message, target)
+    readonly property var focusOverlayUnlockState: (message, target) => overlayHelpers.focusOverlayUnlockState(message, target)
+    readonly property var focusOverlaySettingsRecoveryFailure: (message, target) => overlayHelpers.focusOverlaySettingsRecoveryFailure(message, target)
+    readonly property var focusOverlayAttachFailure: (message) => overlayHelpers.focusOverlayAttachFailure(message)
+    readonly property var focusOverlayCaptureStartupFailure: () => overlayHelpers.focusOverlayCaptureStartupFailure()
+    readonly property var focusOverlayRecoveryAction: (message) => overlayHelpers.focusOverlayRecoveryAction(message)
+    readonly property var restoreOverlayDisplaySelectionFromBridge: () => overlayHelpers.restoreOverlayDisplaySelectionFromBridge()
+    readonly property var restoreOverlayVisualStateFromBridge: () => overlayHelpers.restoreOverlayVisualStateFromBridge()
+    readonly property var syncOverlaySizePreferenceFromGeometry: (geometry) => overlayHelpers.syncOverlaySizePreferenceFromGeometry(geometry)
+    readonly property var syncOverlayGeometryStateFromBridge: () => overlayHelpers.syncOverlayGeometryStateFromBridge()
+    readonly property var syncOverlaySettingsStateFromBridge: () => overlayHelpers.syncOverlaySettingsStateFromBridge()
+    readonly property var syncOverlaySettingsFromBridge: () => overlayHelpers.syncOverlaySettingsFromBridge()
+    readonly property var reapplyOverlayVisualState: () => overlayHelpers.restoreOverlayVisualStateFromBridge()
+    readonly property var markOverlayRecoveryStale: (reason) => overlayHelpers.markOverlayRecoveryStale(reason)
+    readonly property var restoreOverlayFallbackControls: (reason) => overlayHelpers.restoreOverlayFallbackControls(reason)
+    readonly property var showOverlayAndHideControls: () => overlayHelpers.showOverlayAndHideControls()
+    readonly property var unlockOverlayAndRestoreFocus: () => overlayHelpers.unlockOverlayAndRestoreFocus()
+    readonly property var reapplyOverlaySettingsAndRestore: () => overlayHelpers.reapplyOverlaySettingsAndRestore()
+    readonly property var focusOverlayReapplyShortcut: () => overlayHelpers.focusOverlayReapplyShortcut()
+    readonly property var handleOverlayReapplyAction: () => overlayHelpers.handleOverlayReapplyButtonAction()
+    readonly property var handleOverlayReapplyButtonAction: () => overlayHelpers.handleOverlayReapplyButtonAction()
+    readonly property var handleOverlayUnlockAction: () => overlayHelpers.handleOverlayUnlockAction()
+    readonly property var focusOverlaySummaryReviewShortcut: () => overlayHelpers.focusOverlaySummaryReviewShortcut()
+    readonly property var focusOverlayUnlockShortcut: () => overlayHelpers.focusOverlayUnlockShortcut()
+    readonly property var focusOverlayShowShortcut: () => overlayHelpers.focusOverlayShowShortcut()
+    readonly property var focusOverlayHideShortcut: () => overlayHelpers.focusOverlayHideShortcut()
+    readonly property var focusOverlaySizeShortcut: () => overlayHelpers.focusOverlaySizeShortcut()
+    readonly property var focusOverlayClickThroughShortcut: () => overlayHelpers.focusOverlayClickThroughShortcut()
+    readonly property var focusOverlayOpacityShortcut: () => overlayHelpers.focusOverlayOpacityShortcut()
+    readonly property var handleOverlayOpacityResetResult: (applied, resetOpacity) => overlayHelpers.handleOverlayOpacityResetResult(applied, resetOpacity)
+    readonly property var handleOverlayOpacityResetAction: (resetOpacity) => overlayHelpers.handleOverlayOpacityResetAction(resetOpacity)
+    readonly property var handleOverlaySizeShortcut: () => overlayHelpers.handleOverlaySizeShortcut()
+    readonly property var openOverlayCalibration: () => overlayHelpers.openOverlayCalibration()
+    readonly property var rollbackOverlayCalibration: () => overlayHelpers.rollbackOverlayCalibration()
+    readonly property var saveOverlayCalibration: () => overlayHelpers.saveOverlayCalibration()
+    readonly property var focusOverlayOpacityEditRecovery: (message) => overlayHelpers.focusOverlayOpacityEditRecovery(message)
+    readonly property var focusOverlayDisplaySelectionRecovery: (message) => overlayHelpers.focusOverlayDisplaySelectionRecovery(message)
+    readonly property var focusOverlayDisplayRecoveryFailure: (message, target) => overlayHelpers.focusOverlayDisplayRecoveryFailure(message, target)
+    readonly property var focusOverlaySizeRecovery: (message) => overlayHelpers.focusOverlaySizeRecovery(message)
+    readonly property var handleOverlayClickThroughButtonAction: (requestedClickThrough) => overlayHelpers.handleOverlayClickThroughButtonAction(requestedClickThrough)
+    readonly property var handleOverlayClickThroughShortcutAction: () => overlayHelpers.handleOverlayClickThroughShortcutAction()
+    readonly property var handleOverlayClickThroughShortcut: () => overlayHelpers.handleOverlayClickThroughShortcutAction()
+    readonly property var handleOverlayRetryShortcutAction: () => overlayHelpers.handleOverlayRetryShortcutAction()
+    readonly property var handleOverlayRetryShortcut: () => overlayHelpers.handleOverlayRetryShortcutAction()
+    readonly property var handleOverlayRetryAction: () => overlayHelpers.handleOverlayRetryAction()
+    readonly property var handleOverlayRetryButtonAction: () => overlayHelpers.handleOverlayRetryButtonAction()
+    readonly property var handleOverlayShowButtonAction: () => overlayHelpers.handleOverlayShowButtonAction()
+    readonly property var handleOverlayShowAction: () => overlayHelpers.handleOverlayShowAction()
+    readonly property var focusOverlayDisplayShortcut: () => overlayHelpers.focusOverlayDisplayShortcut()
+    readonly property var focusOverlayRetryShortcut: () => overlayHelpers.focusOverlayRetryShortcut()
+    readonly property var handleOverlayResumeShortcut: () => overlayHelpers.handleOverlayResumeShortcut()
+    readonly property var handleOverlayResumeRecoveryAction: () => overlayHelpers.handleOverlayResumeRecoveryAction()
+    readonly property var handleOverlayClearSafeModeShortcut: () => overlayHelpers.handleOverlayClearSafeModeShortcut()
+    readonly property var handleOverlayClearSafeModeAction: () => overlayHelpers.handleOverlayClearSafeModeAction()
+    readonly property var handleOverlayStopShortcut: () => overlayHelpers.handleOverlayStopShortcut()
+    readonly property var handleOverlayStopRecoveryAction: () => overlayHelpers.handleOverlayStopRecoveryAction()
+    readonly property var handleOverlayPausedPageShortcut: () => overlayHelpers.focusOverlayRecoveryAction("Paused overlay recovery page opened; Resume recovery is ready. Live evidence remains stale until fresh capture arrives.")
+    readonly property var handleOverlayPausedFocusShortcut: () => overlayHelpers.focusOverlayRecoveryAction("Paused overlay recovery; Resume recovery focused. Live evidence remains stale until fresh capture arrives.")
+    readonly property var handleOverlayHideToggleShortcut: () => overlayHelpers.handleOverlayHideToggleShortcut()
+    readonly property var handleOverlayRestoreAction: () => overlayHelpers.handleOverlayRestoreButtonAction()
+    readonly property var handleOverlayRestoreButtonAction: () => overlayHelpers.handleOverlayRestoreButtonAction()
+    readonly property var handleOverlayHideAction: () => overlayHelpers.handleOverlayHideAction()
+    readonly property var recoverOverlayAfterDisplayChange: () => overlayHelpers.recoverOverlayAfterDisplayChange()
+    readonly property var forgetUnavailableOverlayDisplay: () => overlayHelpers.forgetUnavailableOverlayDisplay()
+    readonly property var persistOverlayDisplaySelection: (index, name) => overlayHelpers.persistOverlayDisplaySelection(index, name)
+    readonly property var hideOverlayAndRestoreControls: () => overlayHelpers.hideOverlayAndRestoreControls()
+    readonly property var focusOverlayRecoveryPauseState: (message, target) => overlayHelpers.focusOverlayRecoveryPauseState(message, target)
+    readonly property var resetOverlayRecoveryAttempts: () => overlayHelpers.resetOverlayRecoveryAttempts()
+    readonly property var stopOverlayRecoveryAttempts: () => overlayHelpers.stopOverlayRecoveryAttempts()
+    readonly property var focusOverlayPulseStatus: () => overlayHelpers.focusOverlayPulseStatus()
+    readonly property var focusOverlayNoDisplayRecovery: () => overlayHelpers.focusOverlayNoDisplayRecovery()
+    readonly property var handleOverlayInteractionStateChanged: () => overlayHelpers.handleOverlayInteractionStateChanged()
+    readonly property var handleOverlayOpacityChanged: () => overlayHelpers.handleOverlayOpacityChanged()
+    readonly property var handleOverlaySizeChangeResult: (resized, nextIndex) => overlayHelpers.handleOverlaySizeChangeResult(resized, nextIndex)
+    readonly property var handleOverlayGeometryRecovery: () => overlayHelpers.handleOverlayGeometryRecovery()
+    readonly property var focusOverlayDisplayLoss: () => overlayHelpers.focusOverlayDisplayLoss()
+    readonly property var announceOverlayGeometryState: () => overlayHelpers.announceOverlayGeometryState()
+    readonly property var focusOverlayGeometrySyncFailure: () => overlayHelpers.focusOverlayGeometrySyncFailure()
+    readonly property var focusOverlayDisplaySelectionRequired: () => overlayHelpers.focusOverlayDisplaySelectionRequired()
     function handleOverlayWindowClosing(closeRequest) { closeRequest.accepted = false; window.hideOverlayAndRestoreControls() }
     function quitApplication() {
         window.overlayWasVisibleBeforeAvailabilityLoss = false
@@ -519,8 +531,9 @@ ApplicationWindow {
                     window.activeAnalysisOutcomeAnnouncementKey = ""
                     return
                 }
-                if (window.activeAnalysisOutcomeAnnouncementKey === status) return
-                window.activeAnalysisOutcomeAnnouncementKey = status
+                const activeOutcomeKey = status
+                if (window.activeAnalysisOutcomeAnnouncementKey === activeOutcomeKey) return
+                window.activeAnalysisOutcomeAnnouncementKey = activeOutcomeKey
                 window.announceVisualizationRecovery(status === "Analysis failed"
                     ? "Active analysis failed; Retry analysis is available."
                     : "Active analysis was canceled; Retry analysis is available.")
@@ -683,7 +696,8 @@ ApplicationWindow {
                     if (window.overlayBridge.hideOverlay) window.overlayBridge.hideOverlay()
                     window.overlayHiddenByUser = false
                 }
-                window.focusOverlayAvailabilityRecovery("DJ overlay unavailable; output monitoring remains unavailable until the display recovers.", djPage.retryOverlay)
+                // focusOverlayAvailabilityRecovery appends "Live evidence is stale until fresh capture arrives."
+                window.focusOverlayAvailabilityRecovery("DJ overlay unavailable; output monitoring remains unavailable until the display recovers.", retryOverlay)
             } else {
                 window.overlayRecoveryAttemptCount = 0
                 window.overlayRecoveryPausedByUser = false
@@ -694,16 +708,16 @@ ApplicationWindow {
                 if (window.overlayBridge.screenNames.length === 0) {
                     window.focusOverlayNoDisplayRecovery()
                 } else if (!synced) {
-                    window.focusOverlayBridgeSettingsFailure("Overlay bridge recovered, but settings remain unavailable; control-window fallback remains active.", djPage.retryOverlay)
+                    window.focusOverlayBridgeSettingsFailure("Overlay bridge recovered, but settings remain unavailable; control-window fallback remains active.", retryOverlay)
                 } else if (window.overlayDisplaySelectionRequired) {
-                    window.focusOverlayAvailabilityRecovery("DJ overlay recovered; choose a display to re-enable overlay actions.", djPage.overlayDisplay)
+                    window.focusOverlayAvailabilityRecovery("DJ overlay recovered; choose a display to re-enable overlay actions.", overlayDisplay)
                 } else {
                     window.overlayDisplayRecoveryPending = false
                     if (window.overlayWasVisibleBeforeAvailabilityLoss) {
                         window.overlayWasVisibleBeforeAvailabilityLoss = false
                         if (!window.overlayRecoveryPausedByUser) window.recoverOverlayAfterDisplayChange()
                     }
-                    window.focusOverlayRestoredState("DJ overlay recovered; Show, Restore, and Reapply actions are available.", djPage.overlaySettingsRetentionReviewAction)
+                    window.focusOverlayRestoredState("DJ overlay recovered; Show, Restore, and Reapply actions are available.", overlaySettingsRetentionReviewAction)
                 }
             }
         }
@@ -725,7 +739,7 @@ ApplicationWindow {
                     if (!window.overlayRecoveryPausedByUser) window.recoverOverlayAfterDisplayChange()
                     else {
                         window.overlayDisplayRecoveryPending = false
-                        window.focusOverlayAvailabilityRecovery("DJ overlay display restored; recovery remains paused until Resume recovery is chosen.", djPage.resumeOverlayRecovery)
+                        window.focusOverlayAvailabilityRecovery("DJ overlay display restored; recovery remains paused until Resume recovery is chosen.", resumeOverlayRecovery)
                     }
                     if (!window.overlayRecoveryPausedByUser) {
                         navigation.currentIndex = 1
@@ -769,25 +783,35 @@ ApplicationWindow {
         sortReversed: window.sortDescending
     }
 
+    OverlayHelpers {
+        id: overlayHelpers
+        window: appRoot
+    }
+
+    LibraryHelpers {
+        id: libraryHelpers
+        window: appRoot
+    }
+
     AppShortcuts {
         id: shortcuts
-        appWindow: window
+        window: appRoot
     }
 
     DjOverlayWindow {
         id: djOverlay
-        appWindow: window
+        window: appRoot
     }
 
     AppDialogs {
         id: dialogs
-        appWindow: window
+        window: appRoot
     }
 
     // --- Main window chrome & pages ---
     header: AppHeader {
         id: appHeader
-        appWindow: window
+        window: appRoot
     }
 
     background: Rectangle {
@@ -801,18 +825,18 @@ ApplicationWindow {
 
         LibraryPage {
             id: libraryPage
-            appWindow: window
+            window: appRoot
             files: files
         }
 
         DjPage {
             id: djPage
-            appWindow: window
+            window: appRoot
         }
 
         SettingsPage {
             id: settingsPage
-            appWindow: window
+            window: appRoot
         }
     }
 }

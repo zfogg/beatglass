@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 ToolBar {
     id: root
-    required property var appWindow
+    required property var window
     property alias navigation: navigation
     property alias libraryTab: libraryTab
     property alias djTab: djTab
@@ -14,13 +14,13 @@ ToolBar {
 
     implicitHeight: 56
     background: Rectangle {
-        color: root.appWindow.activeSurface
+        color: window.activeSurface
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             height: 1
-            color: root.appWindow.activeBorder
+            color: window.activeBorder
         }
     }
     RowLayout {
@@ -44,7 +44,7 @@ ToolBar {
             }
             Label {
                 text: "Beatglass"
-                color: root.appWindow.activeFg
+                color: window.activeFg
                 font.pixelSize: 19
                 font.bold: true
                 Accessible.name: "Beatglass"
@@ -61,8 +61,8 @@ ToolBar {
             Layout.alignment: Qt.AlignVCenter
             spacing: 4
             background: Rectangle {
-                color: root.appWindow.activeBg
-                border.color: root.appWindow.activeBorder
+                color: window.activeBg
+                border.color: window.activeBorder
                 border.width: 1
                 radius: 8
             }
@@ -82,7 +82,7 @@ ToolBar {
                 Accessible.description: "Browse local audio files. Shortcut Ctrl+Shift+1; focus returns to this tab."
                 contentItem: Text {
                     text: libraryTab.text
-                    color: libraryTab.checked ? root.appWindow.activeAccent : root.appWindow.activeFg
+                    color: libraryTab.checked ? window.activeAccent : window.activeFg
                     font.pixelSize: 13
                     font.weight: libraryTab.checked ? Font.DemiBold : Font.Normal
                     horizontalAlignment: Text.AlignHCenter
@@ -91,9 +91,9 @@ ToolBar {
                 background: Rectangle {
                     anchors.fill: parent
                     anchors.margins: 3
-                    color: libraryTab.checked ? root.appWindow.activeSurfaceRaised : (libraryTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                    color: libraryTab.checked ? window.activeSurfaceRaised : (libraryTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
                     border.width: libraryTab.activeFocus ? 2 : (libraryTab.checked ? 1 : 0)
-                    border.color: libraryTab.activeFocus ? root.appWindow.activeAccent : root.appWindow.activeBorder
+                    border.color: libraryTab.activeFocus ? window.activeAccent : window.activeBorder
                     radius: 6
                 }
             }
@@ -109,7 +109,7 @@ ToolBar {
                 ToolTip.text: checked ? "DJ is selected; open live controls and overlay settings" : "Open live DJ controls and overlay settings"
                 contentItem: Text {
                     text: djTab.text
-                    color: djTab.checked ? root.appWindow.activeAccent : root.appWindow.activeFg
+                    color: djTab.checked ? window.activeAccent : window.activeFg
                     font.pixelSize: 13
                     font.weight: djTab.checked ? Font.DemiBold : Font.Normal
                     horizontalAlignment: Text.AlignHCenter
@@ -118,9 +118,9 @@ ToolBar {
                 background: Rectangle {
                     anchors.fill: parent
                     anchors.margins: 3
-                    color: djTab.checked ? root.appWindow.activeSurfaceRaised : (djTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                    color: djTab.checked ? window.activeSurfaceRaised : (djTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
                     border.width: djTab.activeFocus ? 2 : (djTab.checked ? 1 : 0)
-                    border.color: djTab.activeFocus ? root.appWindow.activeAccent : root.appWindow.activeBorder
+                    border.color: djTab.activeFocus ? window.activeAccent : window.activeBorder
                     radius: 6
                 }
             }
@@ -136,7 +136,7 @@ ToolBar {
                 ToolTip.text: checked ? "Settings is selected; configure audio, appearance, and overlay" : "Open audio, appearance, and overlay settings"
                 contentItem: Text {
                     text: settingsTab.text
-                    color: settingsTab.checked ? root.appWindow.activeAccent : root.appWindow.activeFg
+                    color: settingsTab.checked ? window.activeAccent : window.activeFg
                     font.pixelSize: 13
                     font.weight: settingsTab.checked ? Font.DemiBold : Font.Normal
                     horizontalAlignment: Text.AlignHCenter
@@ -145,9 +145,9 @@ ToolBar {
                 background: Rectangle {
                     anchors.fill: parent
                     anchors.margins: 3
-                    color: settingsTab.checked ? root.appWindow.activeSurfaceRaised : (settingsTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                    color: settingsTab.checked ? window.activeSurfaceRaised : (settingsTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
                     border.width: settingsTab.activeFocus ? 2 : (settingsTab.checked ? 1 : 0)
-                    border.color: settingsTab.activeFocus ? root.appWindow.activeAccent : root.appWindow.activeBorder
+                    border.color: settingsTab.activeFocus ? window.activeAccent : window.activeBorder
                     radius: 6
                 }
             }
@@ -156,8 +156,8 @@ ToolBar {
         ComboBox {
             id: themeSelector
             objectName: "themeSelector"
-            model: root.appWindow.themeNames
-            currentIndex: root.appWindow.selectedThemeIndex
+            model: window.themeNames
+            currentIndex: window.selectedThemeIndex
             Layout.preferredWidth: 138
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -166,21 +166,21 @@ ToolBar {
             Accessible.description: "Choose one of six color themes for the Beatglass desktop; current theme " + currentText
             ToolTip.text: "Choose a color theme; current theme: " + currentText
             onActivated: {
-                root.appWindow.selectThemeIndex(currentIndex)
+                window.selectThemeIndex(currentIndex)
             }
         }
         Row {
             id: themePreviews
             objectName: "themePreviews"
-            visible: !root.appWindow.compactHeader
+            visible: !window.compactHeader
             Layout.alignment: Qt.AlignVCenter
             spacing: 5
             Accessible.name: "Theme previews"
             Accessible.role: Accessible.Grouping
-            Accessible.description: "Choose a color theme preview; the selected swatch is marked as selected. Current theme: " + root.appWindow.selectedTheme + "."
-            ToolTip.text: "Theme preview choices; current theme: " + root.appWindow.selectedTheme
+            Accessible.description: "Choose a color theme preview; the selected swatch is marked as selected. Current theme: " + window.selectedTheme + "."
+            ToolTip.text: "Theme preview choices; current theme: " + window.selectedTheme
             Repeater {
-                model: root.appWindow.themeNames.length
+                model: window.themeNames.length
                 delegate: Button {
                     id: themePreviewButton
                     required property int index
@@ -190,22 +190,22 @@ ToolBar {
                     padding: 0
                     checkable: true
                     activeFocusOnTab: true
-                    checked: root.appWindow.selectedThemeIndex === index
-                    Accessible.name: root.appWindow.themeNames[index] + " theme preview"
-                    Accessible.description: "Select " + root.appWindow.themeNames[index] + " theme; "
+                    checked: window.selectedThemeIndex === index
+                    Accessible.name: window.themeNames[index] + " theme preview"
+                    Accessible.description: "Select " + window.themeNames[index] + " theme; "
                                           + (checked ? "selected" : "not selected")
-                                          + ". Palette background " + root.appWindow.themeBackgrounds[index]
-                                          + ", accent " + root.appWindow.themeAccentColors[index]
-                                          + ", foreground " + root.appWindow.themeForegrounds[index]
-                                          + ". Motion is " + (root.appWindow.themePreferencesBridge && root.appWindow.themePreferencesBridge.reduceMotion ? "reduced" : "full") + ". Use Left and Right to move, Home and End to jump, or Escape to return to the theme selector."
+                                          + ". Palette background " + window.themeBackgrounds[index]
+                                          + ", accent " + window.themeAccentColors[index]
+                                          + ", foreground " + window.themeForegrounds[index]
+                                          + ". Motion is " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced" : "full") + ". Use Left and Right to move, Home and End to jump, or Escape to return to the theme selector."
                     Accessible.role: Accessible.RadioButton
-                    ToolTip.text: checked ? root.appWindow.themeNames[index] + " theme is selected" : "Select " + root.appWindow.themeNames[index] + " theme"
+                    ToolTip.text: checked ? window.themeNames[index] + " theme is selected" : "Select " + window.themeNames[index] + " theme"
                     background: Rectangle {
                         objectName: "themePreviewSurface" + index
                         radius: 4
-                        color: root.appWindow.themeBackgrounds[index]
-                        border.width: root.appWindow.selectedThemeIndex === index ? 2 : 1
-                        border.color: root.appWindow.themeAccentColors[index]
+                        color: window.themeBackgrounds[index]
+                        border.width: window.selectedThemeIndex === index ? 2 : 1
+                        border.color: window.themeAccentColors[index]
                         // Keep keyboard focus visible even when a theme's
                         // palette is dark or low contrast.  The ring is
                         // deliberately outside the swatch so it cannot be
@@ -217,10 +217,10 @@ ToolBar {
                             radius: parent.radius + 2
                             color: "transparent"
                             border.width: 3
-                            border.color: root.appWindow.themeAccentColors[index]
+                            border.color: window.themeAccentColors[index]
                             opacity: themePreviewButton.activeFocus ? 1 : 0
                             visible: opacity > 0
-                            Behavior on opacity { enabled: !root.appWindow.themePreferencesBridge || !root.appWindow.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 120 } }
+                            Behavior on opacity { enabled: !window.themePreferencesBridge || !window.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 120 } }
                         }
                         Rectangle {
                             objectName: "themePreviewAccent" + index
@@ -231,7 +231,7 @@ ToolBar {
                             width: parent.width - 6
                             height: 3
                             radius: 1
-                            color: root.appWindow.themeAccentColors[index]
+                            color: window.themeAccentColors[index]
                         }
                         Rectangle {
                             objectName: "themePreviewForeground" + index
@@ -242,27 +242,27 @@ ToolBar {
                             width: 5
                             height: 5
                             radius: 2
-                            color: root.appWindow.themeForegrounds[index]
+                            color: window.themeForegrounds[index]
                         }
                     }
                     Keys.onLeftPressed: function(event) {
-                        const nextIndex = (index - 1 + root.appWindow.themeNames.length) % root.appWindow.themeNames.length
-                        root.appWindow.selectThemeIndex(nextIndex)
+                        const nextIndex = (index - 1 + window.themeNames.length) % window.themeNames.length
+                        window.selectThemeIndex(nextIndex)
                         themeSelector.currentIndex = nextIndex
                         themePreviews.children[nextIndex].forceActiveFocus()
                         event.accepted = true
                     }
                     Keys.onRightPressed: function(event) {
-                        const nextIndex = (index + 1) % root.appWindow.themeNames.length
-                        root.appWindow.selectThemeIndex(nextIndex)
+                        const nextIndex = (index + 1) % window.themeNames.length
+                        window.selectThemeIndex(nextIndex)
                         themeSelector.currentIndex = nextIndex
                         themePreviews.children[nextIndex].forceActiveFocus()
                         event.accepted = true
                     }
                     Keys.onPressed: function(event) {
                         if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                            const targetIndex = event.key === Qt.Key_Home ? 0 : root.appWindow.themeNames.length - 1
-                            root.appWindow.selectThemeIndex(targetIndex)
+                            const targetIndex = event.key === Qt.Key_Home ? 0 : window.themeNames.length - 1
+                            window.selectThemeIndex(targetIndex)
                             themeSelector.currentIndex = targetIndex
                             themePreviews.children[targetIndex].forceActiveFocus()
                             event.accepted = true
@@ -273,7 +273,7 @@ ToolBar {
                         event.accepted = true
                     }
                     onClicked: {
-                        root.appWindow.selectThemeIndex(index)
+                        window.selectThemeIndex(index)
                         themeSelector.currentIndex = index
                     }
                 }

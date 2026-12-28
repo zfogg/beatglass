@@ -9,3 +9,5 @@ DjPage 1.0 DjPage.qml
 SettingsPage 1.0 SettingsPage.qml
 AppDialogs 1.0 AppDialogs.qml
 AppShortcuts 1.0 AppShortcuts.qml
+OverlayHelpers 1.0 OverlayHelpers.qml
+LibraryHelpers 1.0 LibraryHelpers.qml
