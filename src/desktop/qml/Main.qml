@@ -115,6 +115,7 @@ ApplicationWindow {
     property var libraryCatalogBridge: typeof libraryCatalog !== "undefined" ? libraryCatalog : null
     property var libraryPreferencesBridge: typeof libraryPreferences !== "undefined" ? libraryPreferences : null
     property var visualizationPresentationBridge: typeof visualizationPresentation !== "undefined" ? visualizationPresentation : null
+    property var trackVisualizationPresentationBridge: typeof trackVisualizationPresentation !== "undefined" ? trackVisualizationPresentation : null
 
     readonly property bool analysisResultMatchesSelection: analysisJobBridge !== null
         && selectedAudioUrl.toString() !== ""

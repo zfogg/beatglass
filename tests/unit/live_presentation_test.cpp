@@ -2,6 +2,7 @@
 #include "beatglass/core/harmony.hpp"
 #include "beatglass/core/track_analysis_codec.hpp"
 #include "live_presentation.hpp"
+#include "playback_session_bridge.hpp"
 #include "visualization_presentation_bridge.hpp"
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
 #include "analysis_job_bridge.hpp"
@@ -591,7 +592,113 @@ private slots:
     QVERIFY(analysis.hasResult());
     QCOMPARE(analysis.camelot(), QStringLiteral("8A"));
   }
+
+  void separateLiveAndTrackVisualizationBridgesNeverCrossContaminate() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString trackPath = dir.filePath(QStringLiteral("selected-track.wav"));
+    {
+      QFile f(trackPath);
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("selected-track-audio");
+    }
+
+    VisualizationPresentationBridge liveVis;
+    VisualizationPresentationBridge trackVis;
+
+    beatglass::VisualizationFrame liveFrame{};
+    liveFrame.epoch = 1;
+    liveFrame.first_frame = 0;
+    liveFrame.end_frame = 2048;
+    liveFrame.sample_rate = 44100;
+    liveFrame.minimum.fill(-0.85f);
+    liveFrame.maximum.fill(0.85f);
+    liveFrame.magnitude.fill(0.75f);
+    QVERIFY(liveVis.apply(liveVis.generation(), 1, liveFrame));
+    const qulonglong liveGenBefore = liveVis.generation();
+    const qulonglong liveRevBefore = liveVis.revision();
+
+    beatglass::TrackAnalysisResult trackResult;
+    trackResult.format = "WAV";
+    trackResult.sample_rate = 44100;
+    trackResult.channels = 2;
+    trackResult.total_frames = 441000;
+    trackResult.duration_seconds = 10.0;
+    trackResult.bpm = 128.0f;
+    trackResult.track_key.key = beatglass::make_musical_key(4, beatglass::MusicalMode::minor);
+    trackResult.waveform = {{-0.25f, 0.25f}, {-0.30f, 0.30f}};
+    trackResult.spectrum = {0.1f, 0.2f, 0.3f};
+    const QString payload = QString::fromStdString(beatglass::serialize_track_analysis_json(trackResult));
+
+    beatglass::library_detail::JobExecutor executor(1);
+    AnalysisJobBridge jobBridge(executor);
+    AnalysisPresentation analysis;
+    jobBridge.setPresentationTargets(&analysis, &trackVis);
+    QVERIFY(jobBridge.setCacheDatabasePath(dir.filePath(QStringLiteral("vis-iso.sqlite"))));
+    QVERIFY(jobBridge.cacheTrackPayload(trackPath, payload));
+    QVERIFY(jobBridge.loadCachedTrack(trackPath));
+
+    // Track visualization reflects trackResult; live visualization is completely untouched.
+    QCOMPARE(trackVis.waveform().size(), static_cast<qsizetype>(beatglass::VisualizationFrame::waveform_size));
+    QVERIFY(qAbs(trackVis.waveform().first().toList().at(1).toDouble() - 0.25) < 0.01);
+    QCOMPARE(liveVis.generation(), liveGenBefore);
+    QCOMPARE(liveVis.revision(), liveRevBefore);
+    QVERIFY(qAbs(liveVis.waveform().first().toList().at(1).toDouble() - 0.85) < 0.01);
+
+    // Clearing track presentation/visualization for an uncached track leaves live audio intact.
+    analysis.clear();
+    trackVis.clear();
+    QVERIFY(!analysis.hasResult());
+    QVERIFY(trackVis.waveform().isEmpty());
+    QVERIFY(trackVis.spectrum().isEmpty());
+    QCOMPARE(liveVis.generation(), liveGenBefore);
+    QCOMPARE(liveVis.revision(), liveRevBefore);
+    QVERIFY(qAbs(liveVis.waveform().first().toList().at(1).toDouble() - 0.85) < 0.01);
+  }
 #endif
+
+  void playbackSessionBridgeReplaceSourceAndSeekIsolatesTracks() {
+    PlaybackSessionBridge playback;
+    const QUrl trackA = QUrl::fromLocalFile(QStringLiteral("/tmp/track-a.wav"));
+    const QUrl trackB = QUrl::fromLocalFile(QStringLiteral("/tmp/track-b.wav"));
+
+    QVERIFY(playback.openSource(trackA, 1));
+    QCOMPARE(playback.state(), QStringLiteral("Playing"));
+    QCOMPARE(playback.source(), trackA);
+    QVERIFY(playback.seek(44100, 2));
+    QCOMPARE(playback.currentFrame(), 44100ULL);
+
+    // Attempting openSource(trackB) while trackA is playing MUST fail and leave trackA untouched.
+    QVERIFY(!playback.openSource(trackB, playback.epoch() + 1));
+    QCOMPARE(playback.source(), trackA);
+    QCOMPARE(playback.currentFrame(), 44100ULL);
+
+    // Attempting replaceSource with an invalid/empty URL MUST fail and leave trackA untouched.
+    QVERIFY(!playback.replaceSource(QUrl{}, playback.epoch() + 1));
+    QCOMPARE(playback.source(), trackA);
+    QCOMPARE(playback.currentFrame(), 44100ULL);
+
+    // Pause trackA, then checked replaceSource(trackB) transitions cleanly to Playing on trackB
+    // and subsequent seek positions trackB at the selected chord frame.
+    QVERIFY(playback.pause());
+    QCOMPARE(playback.state(), QStringLiteral("Paused"));
+    QSignalSpy stateSpy(&playback, &PlaybackSessionBridge::stateChanged);
+    QVERIFY(playback.replaceSource(trackB, playback.epoch() + 1));
+    QCOMPARE(playback.source(), trackB);
+    QCOMPARE(playback.state(), QStringLiteral("Playing"));
+    QCOMPARE(playback.currentFrame(), 0ULL);
+    QVERIFY(stateSpy.count() >= 1);
+
+    const qulonglong chordFrame = 176400ULL;  // 4.0s at 44.1 kHz
+    QVERIFY(playback.seek(chordFrame, playback.epoch() + 1));
+    QCOMPARE(playback.source(), trackB);
+    QCOMPARE(playback.currentFrame(), chordFrame);
+
+    // Stale-epoch seek fails closed without corrupting currentFrame or source.
+    QVERIFY(!playback.seek(0, playback.epoch()));
+    QCOMPARE(playback.source(), trackB);
+    QCOMPARE(playback.currentFrame(), chordFrame);
+  }
 };
 
 QTEST_GUILESS_MAIN(LivePresentationTest)

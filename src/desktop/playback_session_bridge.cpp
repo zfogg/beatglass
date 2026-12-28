@@ -40,7 +40,16 @@ bool PlaybackSessionBridge::openSource(const QUrl& source, qulonglong epoch) {
 
 bool PlaybackSessionBridge::replaceSource(const QUrl& source, qulonglong epoch) {
   if (!source.isValid() || source.isEmpty() || !session_.replace(epoch)) return false;
-  source_ = source; emit sourceChanged(); emit epochChanged(); emit changed(); return true;
+  if (native_) {
+    native_->stop();
+    native_running_ = false;
+  }
+  source_ = source;
+  emit sourceChanged();
+  emit epochChanged();
+  emit stateChanged();
+  emit changed();
+  return true;
 }
 
 bool PlaybackSessionBridge::pause() {
@@ -68,10 +77,27 @@ bool PlaybackSessionBridge::seek(qulonglong frame, qulonglong epoch) {
   span.set_attribute("beatglass.playback.action", "seek");
   span.set_attribute("beatglass.playback.frame", static_cast<std::int64_t>(frame));
   span.set_attribute("beatglass.playback.epoch", static_cast<std::int64_t>(epoch));
+  const bool had_native = native_running_ && native_ && native_rate_ > 0 && native_channels_ > 0 && native_max_samples_ > 0;
   const bool ok = session_.seek(frame, epoch);
   if (!ok) beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::playback_underruns, 1.0);
-  if (ok && native_) { native_->stop(); native_running_ = false; }
-  if (ok) { emit epochChanged(); emit changed(); }
+  if (ok && native_) {
+    native_->stop();
+    native_running_ = false;
+    if (had_native) {
+      std::string error;
+      const bool restarted = device_id_ >= 0
+          ? native_->start_device(device_id_, static_cast<std::uint32_t>(native_rate_),
+                                  static_cast<std::uint16_t>(native_channels_),
+                                  static_cast<std::size_t>(native_max_samples_), epoch, error)
+          : native_->start(static_cast<std::uint32_t>(native_rate_),
+                           static_cast<std::uint16_t>(native_channels_),
+                           static_cast<std::size_t>(native_max_samples_), epoch, error);
+      native_epoch_ = epoch;
+      native_running_ = restarted;
+      native_error_ = restarted ? QString{} : QString::fromStdString(error);
+    }
+  }
+  if (ok) { emit epochChanged(); emit stateChanged(); emit changed(); }
   return ok;
 }
 

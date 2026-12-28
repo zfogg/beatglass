@@ -110,15 +110,38 @@ Item {
 
     function seekToFrame(frame) {
         const total = window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
-        if (total > 0) {
-            scrubPosition = Math.max(0, Math.min(1, frame / total))
-        }
+        const targetFrame = Math.max(0, Math.floor(frame))
         if (window.playbackBridge && window.selectedAudioUrl.toString() !== "") {
-            if (window.playbackBridge.state === "Stopped" || !window.playbackMatchesSelection) {
-                window.playbackBridge.openSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1)
+            const wasNativeRunning = window.playbackBridge.nativeRunning === true
+            if (window.playbackBridge.state === "Stopped") {
+                if (!window.playbackBridge.openSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1)) {
+                    window.announceCaptureRecoveryState("Selected Library source could not be opened for seeking.")
+                    return false
+                }
+            } else if (!window.playbackMatchesSelection) {
+                if (!window.playbackBridge.replaceSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1)) {
+                    window.announceCaptureRecoveryState("Selected Library source could not replace active playback; seek aborted.")
+                    return false
+                }
             }
-            window.playbackBridge.seek(frame, window.playbackBridge.epoch + 1)
+            if (!window.playbackMatchesSelection) {
+                window.announceCaptureRecoveryState("Playback source does not match selected track; seek aborted.")
+                return false
+            }
+            if (!window.playbackBridge.seek(targetFrame, window.playbackBridge.epoch + 1)) {
+                window.announceCaptureRecoveryState("Playback seek failed for the selected track.")
+                return false
+            }
+            if (wasNativeRunning && !window.playbackBridge.nativeRunning) {
+                const sr = window.analysisPresentationBridge && window.analysisPresentationBridge.sampleRate > 0
+                    ? window.analysisPresentationBridge.sampleRate : 44100
+                window.playbackBridge.startNative(window.playbackBridge.epoch, sr, 2, 4096)
+            }
         }
+        if (total > 0) {
+            scrubPosition = Math.max(0, Math.min(1, targetFrame / total))
+        }
+        return true
     }
 
     function seekToFraction(frac) {
@@ -270,6 +293,8 @@ Item {
         if (!loadedFromCache) {
             if (window.analysisPresentationBridge && window.analysisPresentationBridge.clear)
                 window.analysisPresentationBridge.clear()
+            if (window.trackVisualizationPresentationBridge && window.trackVisualizationPresentationBridge.clear)
+                window.trackVisualizationPresentationBridge.clear()
             if (openDetail && window.analysisJobBridge && window.analysisJobBridge.submitSelectedFile !== undefined) {
                 window.analysisJobBridge.submitSelectedFile(row.path)
             }
@@ -843,12 +868,12 @@ Item {
                             Layout.preferredHeight: window.compactWindow ? 88 : 112
                             viewMode: root.detailAudioMode
                             showBeatMarkers: root.showBeatMarkers
-                            waveformData: window.analysisPresentationBridge && window.analysisPresentationBridge.waveform.length > 0
+                            waveformData: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult && window.analysisPresentationBridge.waveform.length > 0
                                 ? window.analysisPresentationBridge.waveform
-                                : (window.visualizationPresentationBridge ? window.visualizationPresentationBridge.waveform : [])
-                            spectrumData: window.analysisPresentationBridge && window.analysisPresentationBridge.spectrum.length > 0
+                                : (window.trackVisualizationPresentationBridge ? window.trackVisualizationPresentationBridge.waveform : [])
+                            spectrumData: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult && window.analysisPresentationBridge.spectrum.length > 0
                                 ? window.analysisPresentationBridge.spectrum
-                                : (window.visualizationPresentationBridge ? window.visualizationPresentationBridge.spectrum : [])
+                                : (window.trackVisualizationPresentationBridge ? window.trackVisualizationPresentationBridge.spectrum : [])
                             beatFrames: window.analysisPresentationBridge ? window.analysisPresentationBridge.beats : []
                             totalFrames: window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
                             playheadPosition: root.activePlayheadPosition
@@ -882,6 +907,8 @@ Item {
                                     if (!window.playbackBridge) return
                                     if (window.playbackMatchesSelection && (window.playbackBridge.state === "Playing" || window.playbackBridge.state === "Paused")) {
                                         window.togglePlaybackPause()
+                                    } else if (window.playbackBridge.state !== "Stopped") {
+                                        window.reopenSelectedPlayback()
                                     } else {
                                         window.playSelectedLibraryTrack()
                                     }
