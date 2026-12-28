@@ -7,6 +7,7 @@
 #include <spa/param/param.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <vector>
@@ -49,6 +50,7 @@ public:
 
     rate_ = rate;
     channels_ = channels;
+    default_frames_ = std::max<std::size_t>(1, max_samples / channels);
     // Preallocate a bounded SPSC float ring (at least 4 blocks or ~0.5s) before
     // starting the RT callback so the callback never allocates or blocks.
     const std::size_t min_ring = std::max<std::size_t>(
@@ -136,18 +138,26 @@ public:
 
   bool pause() noexcept override {
     if (!open_.load(std::memory_order_acquire) || !loop_ || !stream_) return false;
-    paused_.store(true, std::memory_order_release);
     pw_thread_loop_lock(loop_);
-    const int rc = pw_stream_set_active(stream_, false);
+    const int rc = (open_.load(std::memory_order_acquire) && stream_)
+                       ? pw_stream_set_active(stream_, false)
+                       : -EINVAL;
+    if (rc >= 0) {
+      paused_.store(true, std::memory_order_release);
+    }
     pw_thread_loop_unlock(loop_);
     return rc >= 0;
   }
 
   bool resume() noexcept override {
     if (!open_.load(std::memory_order_acquire) || !loop_ || !stream_) return false;
-    paused_.store(false, std::memory_order_release);
     pw_thread_loop_lock(loop_);
-    const int rc = pw_stream_set_active(stream_, true);
+    const int rc = (open_.load(std::memory_order_acquire) && stream_)
+                       ? pw_stream_set_active(stream_, true)
+                       : -EINVAL;
+    if (rc >= 0) {
+      paused_.store(false, std::memory_order_release);
+    }
     pw_thread_loop_unlock(loop_);
     return rc >= 0;
   }
@@ -175,6 +185,9 @@ public:
     if (loop_) { pw_thread_loop_destroy(loop_); loop_ = nullptr; }
     ring_.clear();
     ring_capacity_ = 0;
+    default_frames_ = 0;
+    channels_ = 0;
+    rate_ = 0;
     read_pos_.store(0, std::memory_order_relaxed);
     write_pos_.store(0, std::memory_order_relaxed);
     if (runtime_acquired_) {
@@ -186,9 +199,30 @@ public:
   bool is_open() const noexcept override { return open_.load(std::memory_order_acquire); }
 
 private:
-  static void on_state_changed(void* data, enum pw_stream_state, enum pw_stream_state state, const char*) {
+  static void on_destroy(void* data) {
     auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
-    if (state == PW_STREAM_STATE_ERROR) {
+    self.open_.store(false, std::memory_order_release);
+  }
+
+  static void on_param_changed(void* data, uint32_t id, const spa_pod* param) {
+    auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
+    if (id != SPA_PARAM_Format || !param) return;
+    spa_audio_info_raw negotiated{};
+    const bool valid = spa_format_audio_raw_parse(param, &negotiated) >= 0 &&
+                       negotiated.format == SPA_AUDIO_FORMAT_F32 &&
+                       negotiated.rate == self.rate_ &&
+                       negotiated.channels == self.channels_;
+    if (!valid) {
+      self.open_.store(false, std::memory_order_release);
+    }
+  }
+
+  static void on_state_changed(void* data, enum pw_stream_state old_state,
+                               enum pw_stream_state state, const char*) {
+    auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
+    const bool disconnected =
+        state == PW_STREAM_STATE_UNCONNECTED && old_state != PW_STREAM_STATE_UNCONNECTED;
+    if (state == PW_STREAM_STATE_ERROR || disconnected) {
       self.open_.store(false, std::memory_order_release);
     }
   }
@@ -210,8 +244,10 @@ private:
       return;
     }
     std::size_t max_frames = d.maxsize / frame_bytes;
-    if (pw_buf->requested > 0 && pw_buf->requested < max_frames) {
-      max_frames = static_cast<std::size_t>(pw_buf->requested);
+    if (pw_buf->requested > 0) {
+      max_frames = std::min<std::size_t>(max_frames, static_cast<std::size_t>(pw_buf->requested));
+    } else if (self.default_frames_ > 0) {
+      max_frames = std::min<std::size_t>(max_frames, self.default_frames_);
     }
     const std::size_t target_samples = max_frames * self.channels_;
     auto* dst = static_cast<float*>(d.data);
@@ -245,7 +281,9 @@ private:
 
   static constexpr pw_stream_events kStreamEvents = {
       .version = PW_VERSION_STREAM_EVENTS,
+      .destroy = on_destroy,
       .state_changed = on_state_changed,
+      .param_changed = on_param_changed,
       .process = on_process,
   };
 
@@ -259,6 +297,7 @@ private:
   bool runtime_acquired_{false};
   std::uint32_t rate_{};
   std::uint16_t channels_{};
+  std::size_t default_frames_{};
   std::vector<float> ring_;
   std::size_t ring_capacity_{};
   std::atomic<std::size_t> read_pos_{0};

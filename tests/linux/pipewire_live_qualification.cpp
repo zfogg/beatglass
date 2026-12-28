@@ -315,7 +315,6 @@ int main(int argc, char** argv) {
         const std::uint64_t frames = block.channels ? (block.sample_count / block.channels) : 0;
         if (frames == 0) continue;
         const std::uint64_t ts_raw = block.host_time_valid ? block.host_time : monotonic_ns_now();
-        const std::uint64_t ts = std::max<std::uint64_t>(ts_raw, last_ts + 1);
         const std::uint64_t dur_ns =
             (frames * 1000000000ULL) / (block.sample_rate ? block.sample_rate : kRate);
 
@@ -346,18 +345,15 @@ int main(int argc, char** argv) {
         pipeline.ingest(chunk, monotonic_ns_now());
         if (auto bpm = pipeline.bpm()) out_bpm = bpm;
 
-        // Record bounded transition evidence process events (avoid giant JSON while
-        // preserving non-overlapping monotonic sample positions and timestamps).
+        // Record bounded transition evidence process events using actual measured
+        // host timestamps and durations without capping or shifting timestamps.
         const bool should_record = (out_blocks < 12) || (out_blocks % 25 == 0);
-        if (should_record) {
-          // Ensure non-overlapping timestamp intervals with previous process event.
-          const std::uint64_t safe_ts = std::max<std::uint64_t>(ts, last_ts + 1);
-          const std::uint64_t capped_dur = std::min<std::uint64_t>(dur_ns, 5000000ULL);
+        if (should_record && ts_raw >= last_ts) {
           CapturedEvent ev;
           ev.event = "process";
           ev.epoch = epoch;
-          ev.timestamp_ns = safe_ts;
-          ev.duration_ns = capped_dur;
+          ev.timestamp_ns = ts_raw;
+          ev.duration_ns = dur_ns;
           ev.sample_position = cumulative_frames;
           ev.sample_count = frames;
           ev.drop_count = 0;
@@ -366,7 +362,7 @@ int main(int argc, char** argv) {
           ev.sample_rate = block.sample_rate;
           ev.channels = block.channels;
           events.push_back(std::move(ev));
-          last_ts = safe_ts + capped_dur;
+          last_ts = ts_raw + dur_ns;
         }
         cumulative_frames += frames;
         out_frames += frames;
@@ -406,6 +402,7 @@ int main(int argc, char** argv) {
   }
 
   // 5. Trigger real PipeWire sink loss by unloading Sink A mid-stream!
+  //    Fail closed if MonitorBackend itself does not observe the loss/error.
   sink_guard.unload();
   int observed_error_code = 0;
   bool observed_discontinuity = false;
@@ -413,22 +410,14 @@ int main(int argc, char** argv) {
   while (std::chrono::steady_clock::now() < loss_deadline) {
     const auto st = monitor->poll_status();
     if (st.has_error() || st.requires_reacquisition()) {
-      observed_error_code = st.error_code != 0 ? st.error_code : -EPIPE;
+      observed_error_code = st.error_code;
       observed_discontinuity = true;
       break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
-  // Verify sink disappearance via discovery even if PipeWire paused/unlinked gracefully.
-  if (!observed_discontinuity) {
-    const auto after_unload = beatglass::pipewire::discover_sinks(std::chrono::milliseconds(500));
-    if (!beatglass::pipewire::find_reidentified_sink(after_unload.sinks, sink_a->serial, qual_sink_name)) {
-      observed_error_code = -ENODEV;
-      observed_discontinuity = true;
-    }
-  }
   if (!observed_discontinuity || observed_error_code == 0) {
-    std::cerr << "error: failed to observe sink loss after unloading PipeWire sink\n";
+    std::cerr << "error: MonitorBackend failed to report native stream error after sink unload\n";
     return 1;
   }
   pipeline.publish_clear();
@@ -436,8 +425,13 @@ int main(int argc, char** argv) {
   monitor->stop();
   monitor->reset();
 
-  prev_event_ts = std::max<std::uint64_t>(monotonic_ns_now(), prev_event_ts + 1000000ULL);
   {
+    std::uint64_t now_ts = monotonic_ns_now();
+    if (now_ts < prev_event_ts) {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(prev_event_ts - now_ts));
+      now_ts = monotonic_ns_now();
+    }
+    prev_event_ts = now_ts;
     CapturedEvent err_ev;
     err_ev.event = "error";
     err_ev.epoch = 1;
@@ -474,7 +468,14 @@ int main(int argc, char** argv) {
     std::cerr << "error: monitor->reacquire failed on epoch 2\n";
     return 1;
   }
-  prev_event_ts = std::max<std::uint64_t>(monotonic_ns_now(), prev_event_ts + 1000000ULL);
+  {
+    std::uint64_t now_ts = monotonic_ns_now();
+    if (now_ts < prev_event_ts) {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(prev_event_ts - now_ts));
+      now_ts = monotonic_ns_now();
+    }
+    prev_event_ts = now_ts;
+  }
   const std::size_t restart_event_index = events.size();
   const std::uint64_t restart_pos = cumulative_frames;
   {
@@ -612,12 +613,50 @@ int main(int argc, char** argv) {
     }
     out << "  ]\n";
     out << "}\n";
+    out.flush();
+    if (!out.good()) {
+      std::cerr << "error: failed writing " << transitions_path << "\n";
+      return 1;
+    }
   }
+
+  // Evaluate strict pass/fail qualification criteria before reporting exit status.
+  std::vector<std::string> failures;
+  if (epoch1_host_valid == 0) {
+    failures.push_back("epoch1 had zero host_time_valid blocks");
+  }
+  if (epoch1_sample_time_valid == 0) {
+    failures.push_back("epoch1 had zero graph source_sample_time_valid blocks");
+  }
+  if (!epoch1_bpm.has_value() || *epoch1_bpm < 110.0f || *epoch1_bpm > 130.0f) {
+    failures.push_back("epoch1 aubio BPM missing or outside 110..130 BPM for 120 BPM input");
+  }
+  if (!cleared_after_loss) {
+    failures.push_back("BPM was not cleared after sink loss");
+  }
+  if (!epoch2_bpm.has_value() || *epoch2_bpm < 110.0f || *epoch2_bpm > 130.0f) {
+    failures.push_back("epoch2 aubio BPM missing or outside 110..130 BPM for 120 BPM input");
+  }
+  if (restart_process_count == 0) {
+    failures.push_back("no post-reacquisition process events recorded in transitions.json");
+  }
+  for (const auto& pb : playback_checks) {
+    if (pb.error == "backend not compiled in") continue;
+    if (!pb.open_ok || !pb.write_ok || !pb.pause_ok || !pb.resume_ok) {
+      failures.push_back("playback backend " + pb.backend + " failed open/write/pause/resume");
+    }
+  }
+  const bool passed = failures.empty();
 
   // Write detailed live measurement report JSON.
   {
     std::ofstream rep(report_path);
+    if (!rep) {
+      std::cerr << "error: cannot write " << report_path << "\n";
+      return 1;
+    }
     rep << "{\n";
+    rep << "  \"passed\": " << (passed ? "true" : "false") << ",\n";
     rep << "  \"host\": \"" << json_escape(hostname) << "\",\n";
     rep << "  \"kernel\": \"" << json_escape(kernel) << "\",\n";
     rep << "  \"pipewire_version\": \"" << json_escape(pw_version) << "\",\n";
@@ -661,6 +700,19 @@ int main(int argc, char** argv) {
     }
     rep << "  ]\n";
     rep << "}\n";
+    rep.flush();
+    if (!rep.good()) {
+      std::cerr << "error: failed writing " << report_path << "\n";
+      return 1;
+    }
+  }
+
+  if (!passed) {
+    std::cerr << "Live PipeWire qualification FAILED:\n";
+    for (const auto& reason : failures) {
+      std::cerr << "  - " << reason << "\n";
+    }
+    return 1;
   }
 
   std::cout << "Live PipeWire qualification succeeded!\n"

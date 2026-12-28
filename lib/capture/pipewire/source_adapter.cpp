@@ -132,6 +132,11 @@ public:
   bool start(const std::string&, std::uint64_t) override { return false; }
   bool start_stream(const std::string& serial, std::uint64_t epoch,
                     std::uint32_t sample_rate, std::uint32_t channels) override {
+    if (!session_.needs_restart() || !valid_serial(serial) || !epoch ||
+        !sample_rate || !channels) {
+      return false;
+    }
+    if (owner_) owner_->stop();
     if (!session_.start(serial, epoch, sample_rate, channels)) return false;
     if (!owner_ || !session_.native_handoff() ||
         !owner_->connect({serial, sample_rate, channels}, *session_.native_handoff())) {
@@ -158,6 +163,11 @@ public:
   }
   bool restart_stream(std::uint64_t epoch, std::uint32_t sample_rate,
                       std::uint32_t channels) override {
+    if (!session_.needs_restart() || !epoch || epoch == session_.epoch() ||
+        !sample_rate || !channels) {
+      return false;
+    }
+    if (owner_) owner_->stop();
     if (!session_.restart(epoch, sample_rate, channels)) return false;
     if (!owner_ || !session_.native_handoff() ||
         !owner_->connect({session_.serial(), sample_rate, channels},

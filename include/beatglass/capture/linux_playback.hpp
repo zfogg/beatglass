@@ -37,7 +37,7 @@ public:
   virtual PlaybackBackendKind kind() const noexcept = 0;
   /** Enumerate output devices visible to this backend on the calling control thread. */
   virtual std::vector<PlaybackDevice> enumerate_devices() const = 0;
-  /** Open interleaved float32 output on `native_id` (empty selects backend default). */
+  /** Open interleaved float32 output on ``native_id`` (empty selects backend default). */
   virtual bool open(const std::string& native_id, std::uint32_t rate, std::uint16_t channels,
                     std::size_t max_samples, std::string& error) = 0;
   /** Submit complete interleaved float32 frames; returns false if closed or write failed. */
@@ -62,13 +62,14 @@ std::unique_ptr<PlaybackBackend> make_alsa_playback_backend();
 /** Return the ordered list of Linux playback backends compiled into this build. */
 std::vector<PlaybackBackendKind> available_playback_backends();
 
-/** Create a Linux playback backend. `auto_select` honors `BEATGLASS_AUDIO_BACKEND` when set
+/** Create a Linux playback backend. ``auto_select`` honors ``BEATGLASS_AUDIO_BACKEND`` when set
  * and otherwise selects the first available backend in PipeWire -> PulseAudio -> ALSA order. */
 std::unique_ptr<PlaybackBackend> make_playback_backend(
     PlaybackBackendKind preferred = PlaybackBackendKind::auto_select);
 
 /** Enumerate output devices across available Linux backends (or one explicit backend),
- * assigning contiguous session-local integer IDs starting at zero. */
+ * assigning contiguous session-local integer IDs starting at zero. ``auto_select`` honors
+ * ``BEATGLASS_AUDIO_BACKEND`` when set to a specific backend. */
 std::vector<PlaybackDevice> enumerate_linux_playback_devices(
     PlaybackBackendKind preferred = PlaybackBackendKind::auto_select);
 } // namespace beatglass::linux_audio

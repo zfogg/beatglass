@@ -15,7 +15,17 @@
 #include <vector>
 
 namespace beatglass {
-/** Platform-neutral PCM packet delivered from a capture backend to `LiveTempoPipeline`. */
+namespace detail {
+/** Default loudest-channel mono reducer delegating to ``reduce_loudest_channel``. */
+struct DefaultChannelReducer {
+  bool operator()(std::span<const float> input, std::size_t channels,
+                  std::span<float> output) const noexcept {
+    return reduce_loudest_channel(input, channels, output);
+  }
+};
+} // namespace detail
+
+/** Platform-neutral PCM packet delivered from a capture backend to ``LiveTempoPipeline``. */
 struct LiveCaptureChunk {
   std::uint64_t epoch{};
   std::uint64_t first_frame{};
@@ -28,14 +38,25 @@ struct LiveCaptureChunk {
 };
 
 /** Reusable worker-thread live capture-to-aubio tempo pipeline templated on a monotonic clock.
- * Handles freshness validation, multi-channel loudest-channel reduction, silence expiry,
- * format-change resets, and monotonic revisioned `PresentationUpdate` publication.
- * All methods must run on a single owning worker thread. */
-template <typename Clock = std::chrono::steady_clock>
+ * Handles freshness validation with bounded future clock-skew tolerance, multi-channel
+ * loudest-channel reduction, silence expiry, format-change resets, and monotonic revisioned
+ * ``PresentationUpdate`` publication. All methods must run on a single owning worker thread. */
+template <typename Clock = std::chrono::steady_clock,
+          typename Tracker = TempoTracker,
+          typename Reducer = detail::DefaultChannelReducer>
 class LiveTempoPipeline {
 public:
-  explicit LiveTempoPipeline(std::string configuration_id = "live-tempo-experimental")
-      : configuration_id_(std::move(configuration_id)) {}
+  /** Maximum accepted age of a capture block relative to ``now_ns`` (1 second). */
+  static constexpr std::uint64_t kMaxAgeNs = 1000000000ULL;
+  /** Maximum tolerated future timestamp skew relative to ``now_ns`` (50 ms) for blocks
+   * captured while draining a FIFO after ``now_ns`` was sampled. */
+  static constexpr std::uint64_t kMaxFutureSkewNs = 50000000ULL;
+  /** Maximum elapsed time without fresh audio before expiring estimates (1 second). */
+  static constexpr std::uint64_t kMaxSilenceNs = 1000000000ULL;
+
+  explicit LiveTempoPipeline(std::string configuration_id = "live-tempo-experimental",
+                             Reducer reducer = Reducer{})
+      : configuration_id_(std::move(configuration_id)), reducer_(std::move(reducer)) {}
 
   /** Reset DSP state and queue a revisioned clear if any estimate was published. */
   bool clear() noexcept {
@@ -45,6 +66,8 @@ public:
     rate_ = 0;
     channels_ = 0;
     silent_frames_ = 0;
+    have_audio_time_ = false;
+    last_audio_ns_ = 0;
     if (invalidation_generation_ == std::numeric_limits<std::uint64_t>::max()) {
       exhausted_ = true;
       return false;
@@ -66,12 +89,14 @@ public:
     rate_ = 0;
     channels_ = 0;
     silent_frames_ = 0;
+    have_audio_time_ = false;
+    last_audio_ns_ = 0;
     return queue_clear();
   }
 
-  /** Ingest one bounded interleaved float32 capture block at monotonic timestamp `now_ns`.
+  /** Ingest one bounded interleaved float32 capture block at monotonic timestamp ``now_ns``.
    * Returns false on malformed PCM, unrecoverable DSP error, or revision exhaustion. */
-  bool ingest(const LiveCaptureChunk& chunk, std::uint64_t now_ns) {
+  bool ingest(const LiveCaptureChunk& chunk, std::uint64_t now_ns) noexcept {
     if (exhausted_) return false;
     if (!chunk.epoch || !chunk.sample_rate || !chunk.channels ||
         chunk.samples.empty() || chunk.samples.size() % chunk.channels != 0) {
@@ -83,22 +108,33 @@ public:
       publish_clear();
       return false;
     }
-    constexpr std::uint64_t kMaxAgeNs = 1000000000ULL;
-    if (!chunk.host_time_valid || chunk.host_time_ns > now_ns ||
-        (now_ns - chunk.host_time_ns) > kMaxAgeNs) {
+    if (!chunk.host_time_valid) {
+      return clear();
+    }
+    if (chunk.host_time_ns > now_ns) {
+      if ((chunk.host_time_ns - now_ns) > kMaxFutureSkewNs) {
+        return clear();
+      }
+    } else if ((now_ns - chunk.host_time_ns) > kMaxAgeNs) {
       return clear();
     }
 
-    last_audio_ns_ = now_ns;
-    have_audio_time_ = true;
     if (rate_ != chunk.sample_rate || channels_ != chunk.channels) {
-      if (!clear()) return false;
+      if (rate_ != 0 || channels_ != 0) {
+        if (!clear()) return false;
+      }
       rate_ = chunk.sample_rate;
       channels_ = chunk.channels;
+      silent_frames_ = 0;
     }
 
-    mono_.resize(frames);
-    if (!reduce_loudest_channel(chunk.samples, chunk.channels, mono_)) {
+    try {
+      mono_.resize(frames);
+    } catch (...) {
+      publish_clear();
+      return false;
+    }
+    if (!reducer_(chunk.samples, chunk.channels, mono_)) {
       publish_clear();
       return false;
     }
@@ -116,29 +152,66 @@ public:
       silent_frames_ = std::min<std::uint64_t>(rate_, silent_frames_ + frames);
     }
     if (silent_frames_ >= rate_) {
-      return clear();
+      have_audio_time_ = false;
+      last_audio_ns_ = 0;
+      if (tracker_ || bpm_ || observed_ || published_bpm_) {
+        tracker_.reset();
+        bpm_.reset();
+        observed_.reset();
+        if (invalidation_generation_ == std::numeric_limits<std::uint64_t>::max()) {
+          exhausted_ = true;
+          return false;
+        }
+        ++invalidation_generation_;
+        if (published_bpm_) {
+          published_bpm_.reset();
+          return queue_clear();
+        }
+      }
+      return true;
     }
 
-    if (!tracker_) {
-      tracker_ = std::make_unique<TempoTracker>(rate_);
+    last_audio_ns_ = now_ns;
+    have_audio_time_ = true;
+
+    try {
+      if (!tracker_) {
+        tracker_ = std::make_unique<Tracker>(rate_);
+      }
+      tracker_->process(mono_, chunk.epoch, chunk.first_frame, chunk.discontinuity);
+      bpm_ = tracker_->estimate().bpm;
+    } catch (...) {
+      publish_clear();
+      return false;
     }
-    tracker_->process(mono_, chunk.epoch, chunk.first_frame, chunk.discontinuity);
-    bpm_ = tracker_->estimate().bpm;
     observed_ = EventTime{chunk.epoch, chunk.first_frame + frames};
 
     if (bpm_ && observed_) {
       if (!published_bpm_ || *published_bpm_ != *bpm_) {
-        return queue_tempo(*bpm_, *observed_, now_ns);
+        try {
+          return queue_tempo(*bpm_, *observed_, now_ns);
+        } catch (...) {
+          publish_clear();
+          return false;
+        }
       }
     } else if (published_bpm_) {
-      return clear();
+      // Tracker reset on discontinuity/re-acquisition while already ingesting the
+      // new epoch's first block: clear published presentation without destroying
+      // the live tracker or discarding the ingested block.
+      if (invalidation_generation_ == std::numeric_limits<std::uint64_t>::max()) {
+        exhausted_ = true;
+        return false;
+      }
+      ++invalidation_generation_;
+      published_bpm_.reset();
+      return queue_clear();
     }
     return true;
   }
 
   /** Expire stale estimates when more than one second has elapsed since the last fresh block. */
   bool check_staleness(std::uint64_t now_ns) noexcept {
-    constexpr std::uint64_t kMaxSilenceNs = 1000000000ULL;
     if (have_audio_time_ && now_ns >= last_audio_ns_ &&
         (now_ns - last_audio_ns_) > kMaxSilenceNs) {
       return clear();
@@ -162,7 +235,7 @@ public:
   /** True if revision or invalidation counters were exhausted. */
   bool exhausted() const noexcept { return exhausted_; }
 
-  /** Helper reading `Clock::now()` as monotonic nanoseconds. */
+  /** Helper reading ``Clock::now()`` as monotonic nanoseconds. */
   static std::uint64_t now_ns() noexcept {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
@@ -201,7 +274,8 @@ private:
   }
 
   std::string configuration_id_;
-  std::unique_ptr<TempoTracker> tracker_;
+  Reducer reducer_;
+  std::unique_ptr<Tracker> tracker_;
   std::vector<float> mono_;
   std::optional<float> bpm_;
   std::optional<float> published_bpm_;

@@ -1,18 +1,29 @@
 #include "beatglass/capture/linux_playback.hpp"
-#include <algorithm>
-#include <cctype>
 #include <cstdlib>
-#include <string>
+#include <string_view>
 
 namespace beatglass::linux_audio {
 namespace {
-std::string to_lower_ascii(std::string_view text) {
-  std::string lowered;
-  lowered.reserve(text.size());
-  for (const unsigned char ch : text) {
-    lowered.push_back(static_cast<char>(std::tolower(ch)));
+bool equals_ascii_ci(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const unsigned char ca = static_cast<unsigned char>(a[i]);
+    const unsigned char cb = static_cast<unsigned char>(b[i]);
+    const char la = (ca >= 'A' && ca <= 'Z') ? static_cast<char>(ca - 'A' + 'a') : static_cast<char>(ca);
+    const char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<char>(cb - 'A' + 'a') : static_cast<char>(cb);
+    if (la != lb) return false;
   }
-  return lowered;
+  return true;
+}
+
+std::optional<PlaybackBackendKind> configured_backend_from_env() noexcept {
+  if (const char* env = std::getenv("BEATGLASS_AUDIO_BACKEND"); env && *env) {
+    if (const auto parsed = parse_backend_name(env);
+        parsed && *parsed != PlaybackBackendKind::auto_select) {
+      return parsed;
+    }
+  }
+  return std::nullopt;
 }
 
 std::unique_ptr<PlaybackBackend> create_exact(PlaybackBackendKind kind) {
@@ -37,13 +48,15 @@ const char* backend_name(PlaybackBackendKind kind) noexcept {
 }
 
 std::optional<PlaybackBackendKind> parse_backend_name(std::string_view text) noexcept {
-  const auto lowered = to_lower_ascii(text);
-  if (lowered == "auto") return PlaybackBackendKind::auto_select;
-  if (lowered == "pipewire" || lowered == "pw") return PlaybackBackendKind::pipewire;
-  if (lowered == "pulseaudio" || lowered == "pulse" || lowered == "pa") {
+  if (equals_ascii_ci(text, "auto")) return PlaybackBackendKind::auto_select;
+  if (equals_ascii_ci(text, "pipewire") || equals_ascii_ci(text, "pw")) {
+    return PlaybackBackendKind::pipewire;
+  }
+  if (equals_ascii_ci(text, "pulseaudio") || equals_ascii_ci(text, "pulse") ||
+      equals_ascii_ci(text, "pa")) {
     return PlaybackBackendKind::pulseaudio;
   }
-  if (lowered == "alsa") return PlaybackBackendKind::alsa;
+  if (equals_ascii_ci(text, "alsa")) return PlaybackBackendKind::alsa;
   return std::nullopt;
 }
 
@@ -63,11 +76,8 @@ std::vector<PlaybackBackendKind> available_playback_backends() {
 
 std::unique_ptr<PlaybackBackend> make_playback_backend(PlaybackBackendKind preferred) {
   if (preferred == PlaybackBackendKind::auto_select) {
-    if (const char* env = std::getenv("BEATGLASS_AUDIO_BACKEND"); env && *env) {
-      if (const auto parsed = parse_backend_name(env);
-          parsed && *parsed != PlaybackBackendKind::auto_select) {
-        if (auto explicit_backend = create_exact(*parsed)) return explicit_backend;
-      }
+    if (const auto configured = configured_backend_from_env()) {
+      if (auto explicit_backend = create_exact(*configured)) return explicit_backend;
     }
     for (const auto kind : {PlaybackBackendKind::pipewire,
                             PlaybackBackendKind::pulseaudio,
@@ -83,7 +93,12 @@ std::vector<PlaybackDevice> enumerate_linux_playback_devices(PlaybackBackendKind
   std::vector<PlaybackDevice> combined;
   std::vector<PlaybackBackendKind> order;
   if (preferred == PlaybackBackendKind::auto_select) {
-    order = available_playback_backends();
+    if (const auto configured = configured_backend_from_env();
+        configured && create_exact(*configured)) {
+      order.push_back(*configured);
+    } else {
+      order = available_playback_backends();
+    }
   } else {
     order.push_back(preferred);
   }

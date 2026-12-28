@@ -22,8 +22,8 @@ struct Sink {
 };
 
 /** A snapshot or a nonempty diagnostic; an error never carries partial sinks.
- * `error_code` preserves the native PipeWire result for permission/recovery
- * policy while `error` remains suitable for operator-facing diagnostics. */
+ * ``error_code`` preserves the native PipeWire result for permission/recovery
+ * policy while ``error`` remains suitable for operator-facing diagnostics. */
 struct Discovery {
   std::vector<Sink> sinks;
   int error_code{};
@@ -35,11 +35,11 @@ struct Discovery {
   }
 };
 
-/** Parse WirePlumber/PipeWire default-sink metadata JSON (`{"name":"..."}`) into a node name. */
+/** Parse WirePlumber/PipeWire default-sink metadata JSON (``{"name":"..."}``) into a node name. */
 std::optional<std::string> parse_default_sink_metadata(const char* value);
 
 /** Re-identify a previously selected sink across discovery snapshots or daemon restarts.
- * Matches exact `serial` first; if absent, falls back only to a unique `name` match and
+ * Matches exact ``serial`` first; if absent, falls back only to a unique ``name`` match and
  * never silently selects a different sink or input source. */
 const Sink* find_reidentified_sink(const std::vector<Sink>& sinks,
                                    const std::string& last_serial,
@@ -82,7 +82,7 @@ public:
   ~RegistryWatcher();
   RegistryWatcher(const RegistryWatcher&) = delete;
   RegistryWatcher& operator=(const RegistryWatcher&) = delete;
-  /** Start watching PipeWire registry changes; invokes `on_change` on the PipeWire loop thread. */
+  /** Start watching PipeWire registry changes; invokes ``on_change`` on the PipeWire loop thread. */
   bool start(std::function<void()> on_change);
   /** Stop watching and join the PipeWire thread loop; safe to call repeatedly. */
   void stop() noexcept;
@@ -94,9 +94,9 @@ private:
 };
 
 namespace detail {
-/** Increment the process-wide PipeWire runtime reference count, calling `pw_init` on 0 -> 1. */
+/** Increment the process-wide PipeWire runtime reference count, calling ``pw_init`` on 0 -> 1. */
 void acquire_runtime() noexcept;
-/** Decrement the process-wide PipeWire runtime reference count, calling `pw_deinit` on 1 -> 0. */
+/** Decrement the process-wide PipeWire runtime reference count, calling ``pw_deinit`` on 1 -> 0. */
 void release_runtime() noexcept;
 /** RAII guard holding one process-wide PipeWire runtime reference. */
 class RuntimeGuard {

@@ -69,7 +69,7 @@ public:
       return false;
     }
     // 50 ms target latency with ALSA soft resampling enabled for wide device compatibility.
-    rc = snd_pcm_set_params(pcm_, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+    rc = snd_pcm_set_params(pcm_, SND_PCM_FORMAT_FLOAT, SND_PCM_ACCESS_RW_INTERLEAVED,
                             channels, rate, 1, 50000);
     if (rc < 0) {
       error = std::string("ALSA snd_pcm_set_params failed: ") + snd_strerror(rc);
@@ -91,14 +91,15 @@ public:
   }
 
   bool write(std::span<const float> samples) noexcept override {
-    if (!open_.load(std::memory_order_acquire) || samples.empty() || !channels_ ||
+    if (samples.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!open_.load(std::memory_order_acquire) || !pcm_ || paused_ || !channels_ ||
         samples.size() % channels_ != 0) {
       return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!pcm_ || paused_) return false;
     const snd_pcm_uframes_t total_frames = samples.size() / channels_;
     snd_pcm_uframes_t written = 0;
+    int zero_retries = 0;
     while (written < total_frames) {
       const float* ptr = samples.data() + written * channels_;
       snd_pcm_sframes_t rc = snd_pcm_writei(pcm_, ptr, total_frames - written);
@@ -110,6 +111,21 @@ public:
         }
         continue;
       }
+      if (rc == 0) {
+        if (++zero_retries > 3) return false;
+        const int wait_rc = snd_pcm_wait(pcm_, 100);
+        if (wait_rc < 0) {
+          const int rec = snd_pcm_recover(pcm_, wait_rc, 1);
+          if (rec < 0) {
+            open_.store(false, std::memory_order_release);
+            return false;
+          }
+          continue;
+        }
+        if (wait_rc == 0) return false;
+        continue;
+      }
+      zero_retries = 0;
       written += static_cast<snd_pcm_uframes_t>(rc);
     }
     return true;
@@ -143,6 +159,13 @@ public:
     int rc = 0;
     if (can_hw_pause_) {
       rc = snd_pcm_pause(pcm_, 0);
+      if (rc < 0) {
+        can_hw_pause_ = false;
+        rc = snd_pcm_recover(pcm_, rc, 1);
+        if (rc < 0) {
+          rc = snd_pcm_prepare(pcm_);
+        }
+      }
     } else {
       rc = snd_pcm_prepare(pcm_);
     }

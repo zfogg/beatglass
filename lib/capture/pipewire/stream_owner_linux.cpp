@@ -38,11 +38,16 @@ std::uint64_t monotonic_time_ns(bool& valid) noexcept {
 class LinuxStreamOwner final : public StreamOwner {
 public:
   ~LinuxStreamOwner() override { stop(); }
+
   bool connect(const Config& config, MonitorStream& handoff) override {
     if (active_.load(std::memory_order_acquire) || config.serial.empty() ||
         !config.sample_rate || !config.channels) {
       return false;
     }
+    // Always tear down any residual native handles/loop/runtime from a prior
+    // callback-errored stream before reconnecting so old PipeWire threads and
+    // runtime refcounts can never leak or race with the new connection.
+    teardown_native();
     acquire_runtime();
     runtime_acquired_ = true;
     // Verify the requested serial resolves to an actual Audio/Sink on the
@@ -57,6 +62,8 @@ public:
     handoff_ = &handoff;
     sample_rate_ = config.sample_rate;
     channels_ = config.channels;
+    discontinuity_pending_ = false;
+    clock_continuity_.reset();
     loop_ = pw_thread_loop_new("beatglass-pipewire", nullptr);
     if (!loop_) { stop(); return false; }
     context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
@@ -64,13 +71,14 @@ public:
     core_ = pw_context_connect(context_, nullptr, 0);
     if (!core_) { stop(); return false; }
     // Ownership of props is transferred to pw_stream_new (freed by PipeWire on
-    // stream destroy or failure). Request sink-monitor capture explicitly so
-    // PipeWire taps the target Audio/Sink rather than falling back to a mic.
+    // stream destroy or failure). Request sink-monitor capture explicitly and
+    // disable automatic WirePlumber rerouting so a vanishing target fails closed.
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture",
         PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_STREAM_CAPTURE_SINK, "true",
+        PW_KEY_NODE_DONT_RECONNECT, "true",
         PW_KEY_TARGET_OBJECT, config.serial.c_str(),
         PW_KEY_NODE_NAME, "beatglass-monitor",
         nullptr);
@@ -105,6 +113,11 @@ public:
                double source_sample_time, bool sample_time_valid, bool discontinuity,
                MonitorStream& handoff) noexcept override {
     if (!active_.load(std::memory_order_acquire)) return false;
+    if (sample_rate_ != 0 && channels_ != 0) {
+      return push_frame_aligned_chunks(samples, sample_rate_, channels_, host_time,
+                                       host_time_valid, source_sample_time,
+                                       sample_time_valid, discontinuity, handoff);
+    }
     return handoff.push(samples, host_time, host_time_valid, discontinuity,
                         source_sample_time, sample_time_valid);
   }
@@ -115,6 +128,15 @@ public:
   }
 
   void stop() noexcept override {
+    MonitorStream* old_handoff = handoff_;
+    teardown_native();
+    if (old_handoff) {
+      old_handoff->stop();
+    }
+  }
+
+private:
+  void teardown_native() noexcept {
     active_.store(false, std::memory_order_release);
     if (loop_ && loop_started_) pw_thread_loop_lock(loop_);
     if (stream_) {
@@ -127,8 +149,8 @@ public:
       stream_ = nullptr;
     }
     if (loop_ && loop_started_) pw_thread_loop_unlock(loop_);
-    // Stop and join the PipeWire thread loop before stopping/clearing handoff_
-    // so no concurrent RT process() or state_changed() callback can race with teardown.
+    // Stop and join the PipeWire thread loop before clearing handoff_ so no
+    // concurrent RT process() or state_changed() callback can race with teardown.
     if (loop_ && loop_started_) {
       pw_thread_loop_stop(loop_);
       loop_started_ = false;
@@ -138,17 +160,15 @@ public:
     if (loop_) {
       pw_thread_loop_destroy(loop_); loop_ = nullptr; loop_started_ = false;
     }
-    if (handoff_) {
-      handoff_->stop();
-      handoff_ = nullptr;
-    }
+    handoff_ = nullptr;
+    discontinuity_pending_ = false;
+    clock_continuity_.reset();
     if (runtime_acquired_) {
       release_runtime();
       runtime_acquired_ = false;
     }
   }
 
-private:
   static void destroy(void* data) {
     auto& owner = *static_cast<LinuxStreamOwner*>(data);
     owner.active_.store(false, std::memory_order_release);
@@ -173,12 +193,14 @@ private:
   static void state_changed(void* data, enum pw_stream_state old_state,
                             enum pw_stream_state state, const char* error) {
     auto& owner = *static_cast<LinuxStreamOwner*>(data);
-    // Ignore the initial UNCONNECTED -> CONNECTING -> PAUSED startup path before
-    // the stream has begun streaming; quiesce on ERROR or any post-streaming
-    // transition into PAUSED or UNCONNECTED.
-    if (state == PW_STREAM_STATE_ERROR ||
-        (old_state == PW_STREAM_STATE_STREAMING &&
-         (state == PW_STREAM_STATE_UNCONNECTED || state == PW_STREAM_STATE_PAUSED))) {
+    // Ignore the initial UNCONNECTED -> CONNECTING -> PAUSED -> STREAMING path;
+    // quiesce on ERROR, any transition back to UNCONNECTED (from CONNECTING,
+    // PAUSED, or STREAMING), or post-streaming PAUSED.
+    const bool disconnected =
+        state == PW_STREAM_STATE_UNCONNECTED && old_state != PW_STREAM_STATE_UNCONNECTED;
+    const bool stopped_streaming =
+        old_state == PW_STREAM_STATE_STREAMING && state == PW_STREAM_STATE_PAUSED;
+    if (state == PW_STREAM_STATE_ERROR || disconnected || stopped_streaming) {
       owner.active_.store(false, std::memory_order_release);
       if (owner.handoff_) owner.handoff_->on_error(error ? -EIO : -EPIPE);
     }
@@ -197,19 +219,27 @@ private:
     }
     const auto& data_block = buffer->buffer->datas[0];
     if (!data_block.chunk) {
+      owner.discontinuity_pending_ = true;
       pw_stream_queue_buffer(owner.stream_, buffer);
       return;
     }
     const spa_chunk& chunk = *data_block.chunk;
+    if ((chunk.flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY)) != 0) {
+      owner.discontinuity_pending_ = true;
+      pw_stream_queue_buffer(owner.stream_, buffer);
+      return;
+    }
     const auto sample_bytes = chunk.size;
     const auto offset = chunk.offset;
     const auto stride = chunk.stride;
     if (!valid_interleaved_f32_chunk(sample_bytes, offset, data_block.maxsize, stride, owner.channels_)) {
+      owner.discontinuity_pending_ = true;
       pw_stream_queue_buffer(owner.stream_, buffer);
       return;
     }
     const auto* sample_data = static_cast<const std::byte*>(data_block.data) + offset;
     if (reinterpret_cast<std::uintptr_t>(sample_data) % alignof(float) != 0) {
+      owner.discontinuity_pending_ = true;
       pw_stream_queue_buffer(owner.stream_, buffer);
       return;
     }
@@ -232,7 +262,7 @@ private:
         host_time_valid = true;
       }
       sample_time_valid = pw_ticks_to_stream_samples(
-          pw_clock.ticks, pw_clock.rate.num, pw_clock.rate.denom,
+          static_cast<std::uint64_t>(pw_clock.ticks), pw_clock.rate.num, pw_clock.rate.denom,
           owner.sample_rate_, source_sample_time);
     }
     if (!host_time_valid) {
@@ -241,8 +271,17 @@ private:
 
     const auto samples = std::span<const float>(
         reinterpret_cast<const float*>(sample_data), sample_bytes / sizeof(float));
-    if (!owner.handoff_->push(samples, host_time, host_time_valid, false,
-                              source_sample_time, sample_time_valid)) {
+    const std::uint64_t total_frames = samples.size() / owner.channels_;
+    const bool tick_discontinuity = owner.clock_continuity_.observe(
+        static_cast<std::uint64_t>(pw_clock.ticks), source_sample_time,
+        sample_time_valid, total_frames);
+    const bool discontinuity = owner.discontinuity_pending_ || tick_discontinuity;
+    owner.discontinuity_pending_ = false;
+
+    if (!push_frame_aligned_chunks(samples, owner.sample_rate_, owner.channels_,
+                                   host_time, host_time_valid,
+                                   source_sample_time, sample_time_valid,
+                                   discontinuity, *owner.handoff_)) {
       owner.active_.store(false, std::memory_order_release);
       owner.handoff_->on_error(-ENOBUFS);
     }
@@ -267,6 +306,8 @@ private:
   bool loop_started_{false};
   bool stream_listener_added_{false};
   bool runtime_acquired_{false};
+  bool discontinuity_pending_{false};
+  PwClockContinuity clock_continuity_{};
   std::uint32_t sample_rate_{};
   std::uint32_t channels_{};
 };

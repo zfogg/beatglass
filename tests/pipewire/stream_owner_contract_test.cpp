@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "beatglass/capture/detail/pipewire_stream_owner.hpp"
 #include <array>
+#include <cstdlib>
+#include <vector>
 
 namespace {
 class FakeOwner final : public beatglass::pipewire::detail::StreamOwner {
@@ -88,6 +90,9 @@ TEST_CASE("interleaved F32 chunk validator accepts multi-channel frame stride an
 TEST_CASE("PipeWire graph clock ticks scale accurately to stream sample rate") {
   using beatglass::pipewire::detail::pw_ticks_to_stream_samples;
   double samples = 0.0;
+  // 0 ticks is valid at stream startup and maps to 0.0 samples.
+  REQUIRE(pw_ticks_to_stream_samples(0, 1, 48000, 48000, samples));
+  CHECK(samples == 0.0);
   // 1 second of 48 kHz graph ticks mapped onto a 48 kHz stream -> 48000 samples.
   REQUIRE(pw_ticks_to_stream_samples(48000, 1, 48000, 48000, samples));
   CHECK(samples == 48000.0);
@@ -97,9 +102,104 @@ TEST_CASE("PipeWire graph clock ticks scale accurately to stream sample rate") {
   // Fractional rate (num > 1): 24000 ticks at 2/48000 s/tick = 1.0 s -> 44100 samples.
   REQUIRE(pw_ticks_to_stream_samples(24000, 2, 48000, 44100, samples));
   CHECK(samples == 44100.0);
-  // Invalid or zero inputs fail closed.
-  CHECK_FALSE(pw_ticks_to_stream_samples(0, 1, 48000, 48000, samples));
+  // Large unsigned 64-bit tick values stay positive and accurate.
+  REQUIRE(pw_ticks_to_stream_samples(4800000000ULL, 1, 48000, 48000, samples));
+  CHECK(samples == 4800000000.0);
+  // Zero rate components fail closed.
   CHECK_FALSE(pw_ticks_to_stream_samples(48000, 0, 48000, 48000, samples));
   CHECK_FALSE(pw_ticks_to_stream_samples(48000, 1, 0, 48000, samples));
   CHECK_FALSE(pw_ticks_to_stream_samples(48000, 1, 48000, 0, samples));
 }
+
+TEST_CASE("oversized PipeWire buffers are chunked into frame-aligned CaptureBlock slices") {
+  using beatglass::pipewire::detail::push_frame_aligned_chunks;
+  constexpr std::uint32_t kRate = 48000;
+  constexpr std::uint32_t kChannels = 8;
+  constexpr std::size_t kFrames = 2048; // 8ch x 2048 frames = 16384 floats > max_samples (8192)
+  std::vector<float> pcm(kFrames * kChannels);
+  for (std::size_t i = 0; i < pcm.size(); ++i) {
+    pcm[i] = static_cast<float>(i % 97) * 0.01f;
+  }
+
+  beatglass::pipewire::MonitorStream handoff(11, kRate, kChannels);
+  REQUIRE(push_frame_aligned_chunks(pcm, kRate, kChannels, 1000000000ULL, true,
+                                    5000.0, true, false, handoff));
+
+  std::size_t popped_samples = 0;
+  std::size_t block_count = 0;
+  std::uint64_t prev_host_time = 0;
+  double prev_sample_time = -1.0;
+  beatglass::coreaudio::CaptureBlock block{};
+  while (handoff.pop(block)) {
+    REQUIRE(block.sample_count > 0);
+    REQUIRE(block.sample_count <= beatglass::coreaudio::CaptureBlock::max_samples);
+    REQUIRE(block.sample_count % kChannels == 0);
+    CHECK(block.host_time_valid);
+    CHECK(block.source_sample_time_valid);
+    if (block_count == 0) {
+      CHECK(block.host_time == 1000000000ULL);
+      CHECK(block.source_sample_time == 5000.0);
+    } else {
+      CHECK(block.host_time > prev_host_time);
+      CHECK(block.source_sample_time > prev_sample_time);
+      CHECK_FALSE(block.discontinuity);
+    }
+    prev_host_time = block.host_time;
+    prev_sample_time = block.source_sample_time;
+    popped_samples += block.sample_count;
+    ++block_count;
+  }
+  CHECK(block_count == 2);
+  CHECK(popped_samples == pcm.size());
+
+  // Malformed partial-frame spans fail closed.
+  CHECK_FALSE(push_frame_aligned_chunks(std::span<const float>(pcm).subspan(0, 7),
+                                        kRate, kChannels, 0, false, 0.0, false, false, handoff));
+}
+
+TEST_CASE("PipeWire clock continuity tracker detects backward jumps, gaps, and lost timing") {
+  beatglass::pipewire::detail::PwClockContinuity clock;
+  // Normal 512-frame progression has no discontinuity.
+  CHECK_FALSE(clock.observe(1000, 1000.0, true, 512));
+  CHECK_FALSE(clock.observe(1512, 1512.0, true, 512));
+  // Missed quantum (gap of 1024 frames) triggers discontinuity.
+  CHECK(clock.observe(3048, 3048.0, true, 512));
+  // Steady continuation afterwards clears discontinuity.
+  CHECK_FALSE(clock.observe(3560, 3560.0, true, 512));
+  // Backward tick jump triggers discontinuity.
+  CHECK(clock.observe(100, 100.0, true, 512));
+  // Loss of previously valid timing triggers discontinuity.
+  CHECK(clock.observe(0, 0.0, false, 512));
+  // Subsequent invalid timing does not repeatedly fire.
+  CHECK_FALSE(clock.observe(0, 0.0, false, 512));
+  clock.reset();
+  CHECK_FALSE(clock.observe(0, 0.0, true, 512));
+}
+
+#if defined(BEATGLASS_HAS_PIPEWIRE)
+TEST_CASE("native LinuxStreamOwner validates config and cleans up across failed reconnects") {
+  auto owner = beatglass::pipewire::detail::make_linux_stream_owner();
+  REQUIRE(owner);
+  beatglass::pipewire::MonitorStream handoff(21, 48000, 2);
+
+  CHECK_FALSE(owner->connect({"", 48000, 2}, handoff));
+  CHECK_FALSE(owner->connect({"sink-1", 0, 2}, handoff));
+  CHECK_FALSE(owner->connect({"sink-1", 48000, 0}, handoff));
+  CHECK_FALSE(owner->connected());
+
+  // Connect against unreachable remote fails closed and records native error on handoff.
+  REQUIRE(setenv("PIPEWIRE_REMOTE", "beatglass-test-no-such-stream-remote", 1) == 0);
+  CHECK_FALSE(owner->connect({"999999", 48000, 2}, handoff));
+  CHECK_FALSE(owner->connected());
+  CHECK(handoff.needs_restart());
+  CHECK(handoff.error_code() != 0);
+
+  // Reconnecting after failure without an intervening stop() cleans up cleanly.
+  REQUIRE(handoff.restart(22, 48000, 2));
+  CHECK_FALSE(owner->connect({"999999", 48000, 2}, handoff));
+  unsetenv("PIPEWIRE_REMOTE");
+  CHECK_FALSE(owner->connected());
+  owner->stop();
+  owner->stop();
+}
+#endif

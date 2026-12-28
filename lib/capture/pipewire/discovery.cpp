@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,11 +33,138 @@ std::size_t& runtime_refcount() {
 
 std::uint32_t parse_positive_u32(const char* text, std::uint32_t fallback,
                                  std::uint32_t min_val, std::uint32_t max_val) noexcept {
-  if (!text || !*text) return fallback;
+  if (!text || !std::isdigit(static_cast<unsigned char>(text[0]))) return fallback;
+  errno = 0;
   char* end = nullptr;
   const unsigned long parsed = std::strtoul(text, &end, 10);
-  if (!end || *end != '\0' || parsed < min_val || parsed > max_val) return fallback;
+  if (errno != 0 || !end || *end != '\0' || parsed < min_val || parsed > max_val) return fallback;
   return static_cast<std::uint32_t>(parsed);
+}
+
+std::uint32_t parse_sample_rate(const char* text, std::uint32_t fallback,
+                                std::uint32_t min_val, std::uint32_t max_val) noexcept {
+  if (!text || !std::isdigit(static_cast<unsigned char>(text[0]))) return fallback;
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long first = std::strtoul(text, &end, 10);
+  if (errno != 0 || !end) return fallback;
+  if (*end == '\0') {
+    if (first < min_val || first > max_val) return fallback;
+    return static_cast<std::uint32_t>(first);
+  }
+  // PipeWire PW_KEY_NODE_RATE uses fraction syntax such as "1/44100" or "1/96000".
+  if (*end == '/' && std::isdigit(static_cast<unsigned char>(end[1]))) {
+    errno = 0;
+    char* denom_end = nullptr;
+    const unsigned long denom = std::strtoul(end + 1, &denom_end, 10);
+    if (errno != 0 || !denom_end || *denom_end != '\0' || first == 0 || denom == 0) {
+      return fallback;
+    }
+    if (denom % first != 0) return fallback;
+    const unsigned long rate = denom / first;
+    if (rate < min_val || rate > max_val) return fallback;
+    return static_cast<std::uint32_t>(rate);
+  }
+  return fallback;
+}
+
+void skip_json_ws(const std::string& text, std::size_t& pos) noexcept {
+  while (pos < text.size() &&
+         (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n')) {
+    ++pos;
+  }
+}
+
+bool parse_json_string(const std::string& text, std::size_t& pos, std::string& out) {
+  if (pos >= text.size() || text[pos] != '"') return false;
+  ++pos;
+  out.clear();
+  while (pos < text.size()) {
+    const char ch = text[pos++];
+    if (ch == '"') return true;
+    if (ch == '\\') {
+      if (pos >= text.size()) return false;
+      const char esc = text[pos++];
+      switch (esc) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        default: out.push_back(esc); break;
+      }
+      continue;
+    }
+    out.push_back(ch);
+  }
+  return false;
+}
+
+bool skip_json_value(const std::string& text, std::size_t& pos, int depth = 0) {
+  if (depth > 32) return false;
+  skip_json_ws(text, pos);
+  if (pos >= text.size()) return false;
+  const char ch = text[pos];
+  if (ch == '"') {
+    std::string ignored;
+    return parse_json_string(text, pos, ignored);
+  }
+  if (ch == '{' || ch == '[') {
+    const char close = (ch == '{') ? '}' : ']';
+    ++pos;
+    skip_json_ws(text, pos);
+    if (pos < text.size() && text[pos] == close) {
+      ++pos;
+      return true;
+    }
+    while (pos < text.size()) {
+      skip_json_ws(text, pos);
+      if (ch == '{') {
+        std::string key;
+        if (!parse_json_string(text, pos, key)) return false;
+        skip_json_ws(text, pos);
+        if (pos >= text.size() || text[pos] != ':') return false;
+        ++pos;
+      }
+      if (!skip_json_value(text, pos, depth + 1)) return false;
+      skip_json_ws(text, pos);
+      if (pos >= text.size()) return false;
+      if (text[pos] == ',') {
+        ++pos;
+        continue;
+      }
+      if (text[pos] == close) {
+        ++pos;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+  if (text.compare(pos, 4, "true") == 0) { pos += 4; return true; }
+  if (text.compare(pos, 5, "false") == 0) { pos += 5; return true; }
+  if (text.compare(pos, 4, "null") == 0) { pos += 4; return true; }
+  if (ch == '-' || std::isdigit(static_cast<unsigned char>(ch))) {
+    if (ch == '-') ++pos;
+    if (pos >= text.size() || !std::isdigit(static_cast<unsigned char>(text[pos]))) return false;
+    while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) ++pos;
+    if (pos < text.size() && text[pos] == '.') {
+      ++pos;
+      if (pos >= text.size() || !std::isdigit(static_cast<unsigned char>(text[pos]))) return false;
+      while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) ++pos;
+    }
+    if (pos < text.size() && (text[pos] == 'e' || text[pos] == 'E')) {
+      ++pos;
+      if (pos < text.size() && (text[pos] == '+' || text[pos] == '-')) ++pos;
+      if (pos >= text.size() || !std::isdigit(static_cast<unsigned char>(text[pos]))) return false;
+      while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) ++pos;
+    }
+    return true;
+  }
+  return false;
 }
 } // namespace
 
@@ -59,32 +187,39 @@ void release_runtime() noexcept {
 std::optional<std::string> parse_default_sink_metadata(const char* value) {
   if (!value || !*value) return std::nullopt;
   const std::string text(value);
-  const auto key_pos = text.find("\"name\"");
-  if (key_pos == std::string::npos) return std::nullopt;
-  const auto colon_pos = text.find(':', key_pos + 6);
-  if (colon_pos == std::string::npos) return std::nullopt;
-  const auto open_quote = text.find('"', colon_pos + 1);
-  if (open_quote == std::string::npos) return std::nullopt;
-  std::string result;
-  bool escaped = false;
-  for (std::size_t i = open_quote + 1; i < text.size(); ++i) {
-    const char ch = text[i];
-    if (escaped) {
-      result.push_back(ch);
-      escaped = false;
-      continue;
-    }
-    if (ch == '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch == '"') {
+  std::size_t pos = 0;
+  skip_json_ws(text, pos);
+  if (pos >= text.size() || text[pos] != '{') return std::nullopt;
+  ++pos;
+  skip_json_ws(text, pos);
+  if (pos < text.size() && text[pos] == '}') return std::nullopt;
+
+  while (pos < text.size()) {
+    skip_json_ws(text, pos);
+    std::string key;
+    if (!parse_json_string(text, pos, key)) return std::nullopt;
+    skip_json_ws(text, pos);
+    if (pos >= text.size() || text[pos] != ':') return std::nullopt;
+    ++pos;
+    skip_json_ws(text, pos);
+    if (key == "name") {
+      if (pos >= text.size() || text[pos] != '"') return std::nullopt;
+      std::string result;
+      if (!parse_json_string(text, pos, result)) return std::nullopt;
       if (result.empty() || result.find_first_not_of(" \t\r\n") == std::string::npos) {
         return std::nullopt;
       }
       return result;
     }
-    result.push_back(ch);
+    if (!skip_json_value(text, pos)) return std::nullopt;
+    skip_json_ws(text, pos);
+    if (pos >= text.size()) return std::nullopt;
+    if (text[pos] == ',') {
+      ++pos;
+      continue;
+    }
+    if (text[pos] == '}') break;
+    return std::nullopt;
   }
   return std::nullopt;
 }
@@ -125,7 +260,7 @@ void RegistrySnapshot::add(std::uint32_t id, const char* type, const char* cls, 
   sink.name = name;
   sink.description = (description.size() > max_identity_length || description.find('\0') != std::string::npos ||
                       description.find_first_not_of(" \t\r\n") == std::string::npos) ? name : description;
-  sink.sample_rate = parse_positive_u32(rate, 48000, 8000, 384000);
+  sink.sample_rate = parse_sample_rate(rate, 48000, 8000, 384000);
   sink.channels = parse_positive_u32(channels, 2, 1, 32);
   nodes_[id] = std::move(sink);
 }
@@ -235,8 +370,7 @@ Discovery discover_sinks(std::chrono::milliseconds timeout) {
   if (timeout.count() > std::numeric_limits<int>::max()) return {{}, -EINVAL, "PipeWire discovery timeout is too large"};
   RegistryState state;
   struct PwShutdown {
-    PwShutdown() noexcept { detail::acquire_runtime(); }
-    ~PwShutdown() noexcept { detail::release_runtime(); }
+    detail::RuntimeGuard guard;
   } pw_shutdown;
   auto* loop = pw_loop_new(nullptr);
   if (!loop) return {{}, -ENOMEM, "Could not create PipeWire loop"};
@@ -260,7 +394,10 @@ Discovery discover_sinks(std::chrono::milliseconds timeout) {
   pw_core_add_listener(core, &core_hook, &core_events, &state);
   pw_registry_add_listener(registry, &registry_hook, &registry_events, &state);
   state.sequence = pw_core_sync(core, PW_ID_CORE, 0);
-  if (state.sequence < 0) state.result.error = "Could not request PipeWire registry sync";
+  if (state.sequence < 0) {
+    state.result.error_code = state.sequence;
+    state.result.error = "Could not request PipeWire registry sync";
+  }
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   pw_loop_enter(loop);
   while (!state.done && state.result.error.empty()) {
@@ -268,7 +405,10 @@ Discovery discover_sinks(std::chrono::milliseconds timeout) {
     if (now >= deadline) { state.result.error_code = -ETIMEDOUT; state.result.error = "PipeWire registry discovery timed out"; break; }
     const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
     const int rc = pw_loop_iterate(loop, static_cast<int>(wait > 100 ? 100 : wait + 1));
-    if (rc < 0 && rc != -EINTR) state.result.error = spa_strerror(rc);
+    if (rc < 0 && rc != -EINTR) {
+      state.result.error_code = rc;
+      state.result.error = spa_strerror(rc);
+    }
   }
   pw_loop_leave(loop);
   if (state.metadata_bound && state.metadata) {
@@ -293,12 +433,39 @@ struct RegistryWatcher::Impl {
   pw_core* core{};
   pw_registry* registry{};
   pw_metadata* metadata{};
+  spa_hook core_hook{};
+  spa_hook core_proxy_hook{};
   spa_hook registry_hook{};
   spa_hook metadata_hook{};
+  std::optional<std::uint32_t> metadata_id;
+  std::set<std::uint32_t> sink_ids;
+  bool core_listener_added{false};
+  bool core_proxy_listener_added{false};
+  bool registry_listener_added{false};
+  bool metadata_listener_added{false};
   bool loop_started{false};
   bool runtime_acquired{false};
   std::atomic<bool> running{false};
   std::function<void()> on_change;
+
+  static void notify_disconnect(Impl& self) {
+    if (self.running.exchange(false, std::memory_order_acq_rel) && self.on_change) {
+      self.on_change();
+    }
+  }
+
+  static void on_core_error(void* data, uint32_t id, int, int res, const char*) {
+    auto& self = *static_cast<Impl*>(data);
+    if (id == PW_ID_CORE || res == -EPIPE || res == -ECONNRESET ||
+        res == -ESHUTDOWN || res == -EIO) {
+      notify_disconnect(self);
+    }
+  }
+
+  static void on_core_destroy(void* data) {
+    auto& self = *static_cast<Impl*>(data);
+    notify_disconnect(self);
+  }
 
   static int on_metadata(void* data, uint32_t, const char* key, const char*, const char*) {
     auto& self = *static_cast<Impl*>(data);
@@ -316,6 +483,7 @@ struct RegistryWatcher::Impl {
     if (std::strcmp(type, PW_TYPE_INTERFACE_Node) == 0) {
       const char* media_class = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
       if (media_class && std::strcmp(media_class, "Audio/Sink") == 0) {
+        self.sink_ids.insert(id);
         if (self.on_change) self.on_change();
       }
     } else if (!self.metadata && std::strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0) {
@@ -326,28 +494,62 @@ struct RegistryWatcher::Impl {
             pw_registry_bind(self.registry, id, type, std::min<uint32_t>(version, PW_VERSION_METADATA), 0));
         if (self.metadata) {
           pw_metadata_add_listener(self.metadata, &self.metadata_hook, &kEvents, &self);
+          self.metadata_listener_added = true;
+          self.metadata_id = id;
         }
       }
     }
   }
 
-  static void on_global_remove(void* data, uint32_t) {
+  static void on_global_remove(void* data, uint32_t id) {
     auto& self = *static_cast<Impl*>(data);
-    if (self.running.load(std::memory_order_acquire) && self.on_change) self.on_change();
+    if (!self.running.load(std::memory_order_acquire)) return;
+    const bool was_sink = self.sink_ids.erase(id) > 0;
+    bool was_metadata = false;
+    if (self.metadata_id && *self.metadata_id == id) {
+      was_metadata = true;
+      if (self.metadata) {
+        if (self.metadata_listener_added) {
+          spa_hook_remove(&self.metadata_hook);
+          self.metadata_listener_added = false;
+        }
+        pw_proxy_destroy(reinterpret_cast<pw_proxy*>(self.metadata));
+        self.metadata = nullptr;
+      }
+      self.metadata_id.reset();
+    }
+    if ((was_sink || was_metadata) && self.on_change) {
+      self.on_change();
+    }
   }
 
   void stop() noexcept {
     running.store(false, std::memory_order_release);
     if (loop && loop_started) pw_thread_loop_lock(loop);
     if (metadata) {
-      spa_hook_remove(&metadata_hook);
+      if (metadata_listener_added) {
+        spa_hook_remove(&metadata_hook);
+        metadata_listener_added = false;
+      }
       pw_proxy_destroy(reinterpret_cast<pw_proxy*>(metadata));
       metadata = nullptr;
     }
+    metadata_id.reset();
     if (registry) {
-      spa_hook_remove(&registry_hook);
+      if (registry_listener_added) {
+        spa_hook_remove(&registry_hook);
+        registry_listener_added = false;
+      }
       pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
       registry = nullptr;
+    }
+    if (core_listener_added) {
+      spa_hook_remove(&core_hook);
+      core_listener_added = false;
+    }
+    if (core_proxy_listener_added) {
+      spa_hook_remove(&core_proxy_hook);
+      core_proxy_listener_added = false;
     }
     if (loop && loop_started) pw_thread_loop_unlock(loop);
     if (loop && loop_started) {
@@ -357,6 +559,7 @@ struct RegistryWatcher::Impl {
     if (core) { pw_core_disconnect(core); core = nullptr; }
     if (context) { pw_context_destroy(context); context = nullptr; }
     if (loop) { pw_thread_loop_destroy(loop); loop = nullptr; }
+    sink_ids.clear();
     on_change = {};
     if (runtime_acquired) {
       detail::release_runtime();
@@ -381,13 +584,31 @@ bool RegistryWatcher::start(std::function<void()> on_change) {
   if (!impl_->core) { stop(); return false; }
   impl_->registry = pw_core_get_registry(impl_->core, PW_VERSION_REGISTRY, 0);
   if (!impl_->registry) { stop(); return false; }
+  static const pw_core_events kCoreEvents = [] {
+    pw_core_events ev{};
+    ev.version = PW_VERSION_CORE_EVENTS;
+    ev.error = Impl::on_core_error;
+    return ev;
+  }();
+  static const pw_proxy_events kCoreProxyEvents = [] {
+    pw_proxy_events ev{};
+    ev.version = PW_VERSION_PROXY_EVENTS;
+    ev.destroy = Impl::on_core_destroy;
+    return ev;
+  }();
   static const pw_registry_events kRegistryEvents = {
       PW_VERSION_REGISTRY_EVENTS,
       Impl::on_global,
       Impl::on_global_remove,
   };
   impl_->running.store(true, std::memory_order_release);
+  pw_core_add_listener(impl_->core, &impl_->core_hook, &kCoreEvents, impl_.get());
+  impl_->core_listener_added = true;
+  pw_proxy_add_listener(reinterpret_cast<pw_proxy*>(impl_->core),
+                        &impl_->core_proxy_hook, &kCoreProxyEvents, impl_.get());
+  impl_->core_proxy_listener_added = true;
   pw_registry_add_listener(impl_->registry, &impl_->registry_hook, &kRegistryEvents, impl_.get());
+  impl_->registry_listener_added = true;
   if (pw_thread_loop_start(impl_->loop) < 0) {
     stop();
     return false;

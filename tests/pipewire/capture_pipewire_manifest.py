@@ -29,18 +29,25 @@ except json.JSONDecodeError as exc:
 if not isinstance(inventory, list):
     raise SystemExit("pw-dump returned a non-list inventory")
 # Retain PipeWire objects that carry info.props (metadata/profiler entries omit
-# info.props in live pw-dump output) and normalize integer object.serial values
-# to strings to match the canonical manifest schema.
+# info.props in live pw-dump output) while failing closed on malformed entries,
+# and normalize integer object.serial values to strings for the manifest schema.
 normalized = []
 for item in inventory:
     if not isinstance(item, dict):
-        continue
+        raise SystemExit("pw-dump returned a non-object inventory entry")
     info = item.get("info")
-    if not isinstance(info, dict) or not isinstance(info.get("props"), dict):
+    if info is None:
         continue
+    if not isinstance(info, dict):
+        raise SystemExit("pw-dump returned an invalid info field")
+    props = info.get("props")
+    if props is None:
+        continue
+    if not isinstance(props, dict):
+        raise SystemExit("pw-dump returned an invalid info.props field")
     entry = dict(item)
     info_copy = dict(info)
-    props_copy = dict(info["props"])
+    props_copy = dict(props)
     if isinstance(props_copy.get("object.serial"), int) and not isinstance(props_copy["object.serial"], bool):
         props_copy["object.serial"] = str(props_copy["object.serial"])
     info_copy["props"] = props_copy
