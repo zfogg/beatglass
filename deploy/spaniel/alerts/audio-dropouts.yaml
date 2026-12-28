@@ -1,29 +1,35 @@
 version: 1
 id: beatglass-audio-dropouts
 name: Beatglass audio capture dropouts
-query: |-
-    WITH recent AS (
-      SELECT
-        min(value) AS first_val,
-        max(value) AS last_val
-      FROM metrics
-      WHERE
-        session_id = $session_id
-        AND service_name LIKE 'beatglass%'
-        AND name = 'beatglass.capture.dropped_frames'
-        AND timestamp_ns > epoch_ns(current_timestamp) - 60000000000
-    )
+query: |
+  WITH bounds AS (
     SELECT
-      CASE
-        WHEN last_val IS NULL THEN NULL
-        WHEN last_val > first_val THEN last_val - first_val
-        ELSE last_val
-      END AS value
-    FROM recent
+      epoch_ns(current_timestamp) - 60000000000 AS window_start_ns
+  ),
+  agg AS (
+    SELECT
+      arg_max(m.value, m.timestamp_ns) FILTER (WHERE m.timestamp_ns > b.window_start_ns) AS last_val,
+      arg_max(m.value, m.timestamp_ns) FILTER (WHERE m.timestamp_ns <= b.window_start_ns) AS prev_val
+    FROM metrics AS m
+    CROSS JOIN bounds AS b
+    WHERE
+      m.session_id = $session_id
+      AND m.service_name LIKE 'beatglass%'
+      AND m.name = 'beatglass.capture.dropped_frames'
+  )
+  SELECT
+    CASE
+      WHEN last_val IS NULL THEN NULL
+      WHEN prev_val IS NOT NULL
+        AND last_val < prev_val
+      THEN last_val
+      ELSE last_val - coalesce(prev_val, 0)
+    END AS value
+  FROM agg
 condition:
-    kind: threshold
-    operator: '>'
-    threshold: 0
+  kind: threshold
+  operator: '>'
+  threshold: 0
 pending_for: 15s
 cooldown: 2m0s
 repeat_interval: 0s
@@ -32,5 +38,5 @@ enabled: true
 browser_enabled: true
 pushover_enabled: true
 annotations:
-    description: Consumer-observed AudioQueue or PipeWire/CoreAudio FIFO dropped frames > 0. Inspect beatglass-live-dj dashboard and recent capture discontinuity spans.
-    summary: Live audio capture dropped frames in the last minute
+  description: Consumer-observed AudioQueue or PipeWire/CoreAudio FIFO dropped frames > 0. Inspect beatglass-live-dj dashboard and recent capture discontinuity spans.
+  summary: Live audio capture dropped frames in the last minute
