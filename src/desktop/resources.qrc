@@ -2,8 +2,21 @@
   <qresource prefix="/">
     <file alias="Main.qml">qml/Main.qml</file>
     <file alias="V2Tokens.qml">qml/V2Tokens.qml</file>
+    <file alias="ThemeTokens.qml">qml/ThemeTokens.qml</file>
+    <file alias="AppHeader.qml">qml/AppHeader.qml</file>
+    <file alias="DjOverlayWindow.qml">qml/DjOverlayWindow.qml</file>
+    <file alias="PlaybackControlsCard.qml">qml/PlaybackControlsCard.qml</file>
+    <file alias="LibraryPage.qml">qml/LibraryPage.qml</file>
+    <file alias="VisualizationPanel.qml">qml/VisualizationPanel.qml</file>
+    <file alias="DjPage.qml">qml/DjPage.qml</file>
+    <file alias="SettingsPage.qml">qml/SettingsPage.qml</file>
+    <file alias="AppDialogs.qml">qml/AppDialogs.qml</file>
+    <file alias="AppShortcuts.qml">qml/AppShortcuts.qml</file>
+    <file alias="OverlayLogic.js">qml/OverlayLogic.js</file>
+    <file alias="LibraryLogic.js">qml/LibraryLogic.js</file>
     <file alias="qmldir">qml/qmldir</file>
     <file alias="qml/V2Tokens.qml">qml/V2Tokens.qml</file>
+    <file alias="qml/ThemeTokens.qml">qml/ThemeTokens.qml</file>
     <file alias="qml/qmldir">qml/qmldir</file>
     <file alias="icons/beatglass.svg">icons/beatglass.svg</file>
   </qresource>
