@@ -2,6 +2,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QQmlComponent>
@@ -11,6 +12,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <cstdint>
 #include <memory>
 
 using beatglass::desktop::DesktopCliOptions;
@@ -21,9 +23,12 @@ using beatglass::desktop::ScreenshotPlatform;
 using beatglass::desktop::compose_screenshot_canvas;
 using beatglass::desktop::default_screenshot_filename;
 using beatglass::desktop::desktop_cli_usage;
+using beatglass::desktop::format_screenshot_delay;
 using beatglass::desktop::is_usable_shell_cwd;
 using beatglass::desktop::parse_desktop_cli;
+using beatglass::desktop::parse_screenshot_delay_ns;
 using beatglass::desktop::resolve_screenshot_path;
+using beatglass::desktop::resolve_screenshot_schedule;
 using beatglass::desktop::save_screenshot_image;
 
 namespace {
@@ -39,15 +44,14 @@ std::unique_ptr<QQuickWindow> create_test_qml_window(QQmlEngine& engine,
   const QByteArray qml =
       "import QtQuick\n"
       "Window {\n"
+      "  id: root\n"
       "  visible: true\n"
       "  width: " + QByteArray::number(width) + "\n"
       "  height: " + QByteArray::number(height) + "\n"
       "  color: \"" + colorHex + "\"\n"
       "  Rectangle {\n"
-      "    anchors.centerIn: parent\n"
-      "    width: parent.width / 2\n"
-      "    height: parent.height / 2\n"
-      "    color: \"" + colorHex + "\"\n"
+      "    anchors.fill: parent\n"
+      "    color: root.color\n"
       "  }\n"
       "}\n";
   component.setData(qml, QUrl(QStringLiteral("qrc:/test_screenshot_window.qml")));
@@ -66,12 +70,66 @@ std::unique_ptr<QQuickWindow> create_test_qml_window(QQmlEngine& engine,
 class ScreenshotCliTest final : public QObject {
   Q_OBJECT
 private slots:
-  void parsesScreenshotFlagVariants() {
+  void parsesScreenshotDelayFormatsAndRejectsInvalidSyntax() {
+    struct ValidCase {
+      const char* input;
+      std::int64_t expected_ns;
+    };
+    const ValidCase validCases[] = {
+        {"00:00.00", 0LL},
+        {"0:00.0", 0LL},
+        {"00:01.5", 1'500'000'000LL},
+        {"00:01.50", 1'500'000'000LL},
+        {"00:01.000000500", 1'000'000'500LL},
+        {"01:30.25", 90'250'000'000LL},
+        {"120:59.999999999", 7'259'999'999'999LL},
+    };
+    for (const auto& tc : validCases) {
+      std::int64_t ns = -1;
+      QString err;
+      QVERIFY2(parse_screenshot_delay_ns(QString::fromLatin1(tc.input), &ns, &err), qPrintable(err));
+      QCOMPARE(ns, tc.expected_ns);
+    }
+
+    QCOMPARE(format_screenshot_delay(0LL), QStringLiteral("00:00.00"));
+    QCOMPARE(format_screenshot_delay(1'500'000'000LL), QStringLiteral("00:01.50"));
+    QCOMPARE(format_screenshot_delay(1'000'000'500LL), QStringLiteral("00:01.0000005"));
+
+    const char* invalidCases[] = {
+        "",
+        "00:60.00",
+        "00:99.50",
+        "-00:01.00",
+        "+00:01.00",
+        "00:1.00",
+        "00:001.00",
+        "00:00.",
+        "00:00.1234567890",
+        "0000.00",
+        "00:00",
+        ":00.00",
+        "aa:00.00",
+        "00:bb.00",
+        "00:00.cc",
+        " 00:01.00",
+        "999999999999999:00.00",
+    };
+    for (const char* bad : invalidCases) {
+      std::int64_t ns = 0;
+      QString err;
+      QVERIFY2(!parse_screenshot_delay_ns(QString::fromLatin1(bad), &ns, &err), bad);
+      QVERIFY2(!err.isEmpty(), bad);
+    }
+  }
+
+  void parsesSingleAndMultiScreenshotFlagVariants() {
     {
       const auto opts = parse_desktop_cli({QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot")});
       QVERIFY(opts.error.isEmpty());
-      QVERIFY(opts.main_screenshot.enabled);
-      QVERIFY(opts.main_screenshot.explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots.size(), std::size_t{1});
+      QVERIFY(opts.screenshots[0].enabled);
+      QVERIFY(opts.screenshots[0].explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots[0].delay_ns, std::int64_t{0});
       QVERIFY(!opts.overlay_screenshot.enabled);
       QVERIFY(opts.has_screenshot_request());
     }
@@ -79,50 +137,83 @@ private slots:
       const auto opts = parse_desktop_cli(
           {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("foo.png")});
       QVERIFY(opts.error.isEmpty());
-      QVERIFY(opts.main_screenshot.enabled);
-      QCOMPARE(opts.main_screenshot.explicit_path, QStringLiteral("foo.png"));
+      QCOMPARE(opts.screenshots.size(), std::size_t{1});
+      QCOMPARE(opts.screenshots[0].explicit_path, QStringLiteral("foo.png"));
+      QCOMPARE(opts.screenshots[0].delay_ns, std::int64_t{0});
     }
     {
       const auto opts = parse_desktop_cli(
           {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot=bar/baz.png")});
       QVERIFY(opts.error.isEmpty());
-      QVERIFY(opts.main_screenshot.enabled);
-      QCOMPARE(opts.main_screenshot.explicit_path, QStringLiteral("bar/baz.png"));
+      QCOMPARE(opts.screenshots.size(), std::size_t{1});
+      QCOMPARE(opts.screenshots[0].explicit_path, QStringLiteral("bar/baz.png"));
+      QCOMPARE(opts.screenshots[0].delay_ns, std::int64_t{0});
     }
     {
       const auto opts = parse_desktop_cli(
           {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("--other")});
       QVERIFY(opts.error.isEmpty());
-      QVERIFY(opts.main_screenshot.enabled);
-      QVERIFY(opts.main_screenshot.explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots.size(), std::size_t{1});
+      QVERIFY(opts.screenshots[0].explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots[0].delay_ns, std::int64_t{0});
     }
     {
+      // Single delay token -> default filename + delay
+      const auto opts = parse_desktop_cli(
+          {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("00:02.50")});
+      QVERIFY(opts.error.isEmpty());
+      QCOMPARE(opts.screenshots.size(), std::size_t{1});
+      QVERIFY(opts.screenshots[0].explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots[0].delay_ns, 2'500'000'000LL);
+      QVERIFY(opts.screenshots[0].has_delay);
+    }
+    {
+      // Multiple --screenshot forms combined (space-separated filename+delay, =filename+delay, delay-only)
       const auto opts = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
                                            QStringLiteral("--screenshot"),
+                                           QStringLiteral("a.png"),
+                                           QStringLiteral("00:00.00"),
+                                           QStringLiteral("--screenshot=b.png"),
+                                           QStringLiteral("00:02.50"),
+                                           QStringLiteral("--screenshot"),
+                                           QStringLiteral("00:05.125"),
                                            QStringLiteral("--database"),
                                            QStringLiteral("/tmp/bg.sqlite"),
                                            QStringLiteral("--screenshot-overlay=overlay.png")});
-      QVERIFY(opts.error.isEmpty());
-      QVERIFY(opts.main_screenshot.enabled);
-      QVERIFY(opts.main_screenshot.explicit_path.isEmpty());
+      QVERIFY2(opts.error.isEmpty(), qPrintable(opts.error));
+      QCOMPARE(opts.screenshots.size(), std::size_t{3});
+      QCOMPARE(opts.screenshots[0].explicit_path, QStringLiteral("a.png"));
+      QCOMPARE(opts.screenshots[0].delay_ns, 0LL);
+      QCOMPARE(opts.screenshots[1].explicit_path, QStringLiteral("b.png"));
+      QCOMPARE(opts.screenshots[1].delay_ns, 2'500'000'000LL);
+      QVERIFY(opts.screenshots[2].explicit_path.isEmpty());
+      QCOMPARE(opts.screenshots[2].delay_ns, 5'125'000'000LL);
       QCOMPARE(opts.database_path, QStringLiteral("/tmp/bg.sqlite"));
       QVERIFY(opts.overlay_screenshot.enabled);
       QCOMPARE(opts.overlay_screenshot.explicit_path, QStringLiteral("overlay.png"));
     }
     {
-      const auto opts = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
-                                           QStringLiteral("--screenshot-overlay"),
-                                           QStringLiteral("--other")});
-      QVERIFY(opts.error.isEmpty());
-      QVERIFY(!opts.main_screenshot.enabled);
-      QVERIFY(opts.overlay_screenshot.enabled);
-      QVERIFY(opts.overlay_screenshot.explicit_path.isEmpty());
+      // Invalid delay after explicit filename or as single token fails closed
+      const auto bad1 = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                           QStringLiteral("--screenshot"),
+                                           QStringLiteral("a.png"),
+                                           QStringLiteral("00:60.00")});
+      QVERIFY(!bad1.error.isEmpty());
+
+      const auto bad2 = parse_desktop_cli(
+          {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot=a.png"), QStringLiteral("not-a-delay")});
+      QVERIFY(!bad2.error.isEmpty());
+
+      const auto bad3 = parse_desktop_cli(
+          {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("00:60.00")});
+      QVERIFY(!bad3.error.isEmpty());
     }
     {
       const auto opts = parse_desktop_cli({QStringLiteral("beatglass-desktop"), QStringLiteral("--help")});
       QVERIFY(opts.error.isEmpty());
       QVERIFY(opts.show_help);
       QVERIFY(desktop_cli_usage().contains(QStringLiteral("--screenshot")));
+      QVERIFY(desktop_cli_usage().contains(QStringLiteral("MM:SS.F")));
       QVERIFY(desktop_cli_usage().contains(QStringLiteral("--screenshot-overlay")));
     }
     {
@@ -141,6 +232,98 @@ private slots:
                                            QStringLiteral("ignored.png")});
       QVERIFY(opts.error.isEmpty());
       QVERIFY(!opts.has_screenshot_request());
+    }
+  }
+
+  void validatesDuplicatePathsDuplicateDelaysAndSortsSchedule() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    ScreenshotEnvironment env;
+    env.is_tty = true;
+    env.current_dir = tmp.path();
+    env.timestamp = fixed_timestamp();
+
+    // Duplicate path: a.png vs ./a.png
+    {
+      const auto cli = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("a.png"),
+                                          QStringLiteral("00:00.00"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("./a.png"),
+                                          QStringLiteral("00:01.00")});
+      QVERIFY(cli.error.isEmpty());
+      const auto sched = resolve_screenshot_schedule(cli, env);
+      QVERIFY(!sched.ok);
+      QVERIFY2(sched.error.contains(QStringLiteral("Duplicate screenshot output path")), qPrintable(sched.error));
+    }
+
+    // Duplicate path: a (auto-appends .png) vs a.png
+    {
+      const auto cli = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("a"),
+                                          QStringLiteral("00:00.00"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("a.png"),
+                                          QStringLiteral("00:01.00")});
+      QVERIFY(cli.error.isEmpty());
+      const auto sched = resolve_screenshot_schedule(cli, env);
+      QVERIFY(!sched.ok);
+      QVERIFY2(sched.error.contains(QStringLiteral("Duplicate screenshot output path")), qPrintable(sched.error));
+    }
+
+    // Duplicate delay time: 00:01.5 vs 00:01.50
+    {
+      const auto cli = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("a.png"),
+                                          QStringLiteral("00:01.5"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("b.png"),
+                                          QStringLiteral("00:01.50")});
+      QVERIFY(cli.error.isEmpty());
+      const auto sched = resolve_screenshot_schedule(cli, env);
+      QVERIFY(!sched.ok);
+      QVERIFY2(sched.error.contains(QStringLiteral("Duplicate screenshot delay")), qPrintable(sched.error));
+    }
+
+    // Duplicate delay time: two bare --screenshot (both 00:00.00)
+    {
+      const auto cli = parse_desktop_cli(
+          {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("--screenshot")});
+      QVERIFY(cli.error.isEmpty());
+      const auto sched = resolve_screenshot_schedule(cli, env);
+      QVERIFY(!sched.ok);
+      QVERIFY2(sched.error.contains(QStringLiteral("Duplicate screenshot delay")), qPrintable(sched.error));
+    }
+
+    // Valid multi-shot with omitted filenames + distinct delays -> distinct delay-suffixed names, sorted ascending
+    {
+      const auto cli = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("00:02.50"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("00:00.00"),
+                                          QStringLiteral("--screenshot"),
+                                          QStringLiteral("custom"),
+                                          QStringLiteral("00:01.25")});
+      QVERIFY2(cli.error.isEmpty(), qPrintable(cli.error));
+      const auto sched = resolve_screenshot_schedule(cli, env);
+      QVERIFY2(sched.ok, qPrintable(sched.error));
+      QCOMPARE(sched.shots.size(), std::size_t{3});
+
+      QCOMPARE(sched.shots[0].delay_ns, 0LL);
+      QCOMPARE(sched.shots[0].output_path,
+               QDir::cleanPath(tmp.filePath(QStringLiteral("beatglass-screenshot-20261228-094512-00m00.00s.png"))));
+
+      QCOMPARE(sched.shots[1].delay_ns, 1'250'000'000LL);
+      QCOMPARE(sched.shots[1].output_path, QDir::cleanPath(tmp.filePath(QStringLiteral("custom.png"))));
+
+      QCOMPARE(sched.shots[2].delay_ns, 2'500'000'000LL);
+      QCOMPARE(sched.shots[2].output_path,
+               QDir::cleanPath(tmp.filePath(QStringLiteral("beatglass-screenshot-20261228-094512-00m02.50s.png"))));
     }
   }
 
@@ -398,7 +581,7 @@ private slots:
     QVERIFY(compose_screenshot_canvas(mainImg, QImage{}).isNull());
   }
 
-  void capturesOffscreenCompositeAndOverlayToPng() {
+  void capturesMultiShotTimedCompositesAndOverlayInChronologicalOrder() {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
 
@@ -408,31 +591,60 @@ private slots:
     QVERIFY(mainWin != nullptr);
     QVERIFY(overlayWin != nullptr);
 
-    const QString compositePath = tmp.filePath(QStringLiteral("composite.png"));
+    const QString shot0Path = tmp.filePath(QStringLiteral("shot0.png"));
+    const QString shot1Path = tmp.filePath(QStringLiteral("shot1.png"));
+    const QString shot2Path = tmp.filePath(QStringLiteral("shot2.png"));
     const QString overlayPath = tmp.filePath(QStringLiteral("overlay.png"));
 
     ScreenshotCapturePlan plan;
     plan.main_window = mainWin.get();
     plan.overlay_window = overlayWin.get();
-    plan.composite_output_path = compositePath;
+    // Intentionally pass out of order to verify chronological sorting inside ScreenshotCaptureSession too.
+    plan.shots.push_back({shot2Path, 240'000'000LL});
+    plan.shots.push_back({shot0Path, 0LL});
+    plan.shots.push_back({shot1Path, 120'000'000LL});
     plan.overlay_output_path = overlayPath;
     plan.canvas_padding = 24;
     plan.canvas_gap = 20;
 
     ScreenshotCaptureSession session(std::move(plan), 10, 200);
     QSignalSpy finishedSpy(&session, &ScreenshotCaptureSession::finished);
+    QStringList captureOrder;
+    QList<qint64> captureTimesNs;
+    QElapsedTimer testClock;
+
+    QObject::connect(&session, &ScreenshotCaptureSession::shotCaptured, &session,
+                     [&](const QString& savedPath) {
+                       if (!testClock.isValid()) testClock.start();
+                       captureOrder.append(savedPath);
+                       captureTimesNs.append(testClock.nsecsElapsed());
+                       // Mutate main window color after each composite shot to verify fresh grabs over time.
+                       if (savedPath == shot0Path) {
+                         mainWin->setColor(QColor(0xe5, 0x39, 0x35));
+                         mainWin->requestUpdate();
+                       } else if (savedPath == shot1Path) {
+                         mainWin->setColor(QColor(0xfb, 0x8c, 0x00));
+                         mainWin->requestUpdate();
+                       }
+                     });
+
     session.start();
 
-    QVERIFY(finishedSpy.wait(3000));
+    QVERIFY(finishedSpy.wait(4000));
     QCOMPARE(finishedSpy.count(), 1);
     const QList<QVariant> args = finishedSpy.takeFirst();
     QVERIFY2(args.at(0).toBool(), qPrintable(args.at(2).toString()));
-    const QStringList savedPaths = args.at(1).toStringList();
-    QCOMPARE(savedPaths.size(), 2);
-    QCOMPARE(savedPaths.at(0), compositePath);
-    QCOMPARE(savedPaths.at(1), overlayPath);
 
-    // Standalone overlay PNG verified first (supports both 1x offscreen and HiDPI Wayland/macOS/Windows).
+    const QStringList expectedOrder{overlayPath, shot0Path, shot1Path, shot2Path};
+    QCOMPARE(captureOrder, expectedOrder);
+    QCOMPARE(args.at(1).toStringList(), expectedOrder);
+
+    // Verify monotonic chronological spacing (shot1 >= 100ms after shot0, shot2 >= 200ms after shot0).
+    QCOMPARE(captureTimesNs.size(), 4);
+    QVERIFY(captureTimesNs[2] - captureTimesNs[1] >= 100'000'000LL);
+    QVERIFY(captureTimesNs[3] - captureTimesNs[1] >= 200'000'000LL);
+
+    // Verify standalone overlay PNG (supports both 1x offscreen and HiDPI Wayland/macOS/Windows).
     QImage overlayImg;
     QVERIFY(overlayImg.load(overlayPath, "PNG"));
     const int expectedMainW = qRound(320 * mainWin->effectiveDevicePixelRatio());
@@ -446,31 +658,39 @@ private slots:
     QCOMPARE(overlayCenter.green(), 0xa0);
     QCOMPARE(overlayCenter.blue(), 0x47);
 
-    QImage compositeImg;
-    QVERIFY(compositeImg.load(compositePath, "PNG"));
-    QCOMPARE(compositeImg.width(), 24 + expectedMainW + 20 + expectedOverlayW + 24);
-    QCOMPARE(compositeImg.height(), 24 + qMax(expectedMainH, expectedOverlayH) + 24);
-    // Solid black border & gap
-    QCOMPARE(compositeImg.pixelColor(4, 4), QColor(0, 0, 0, 255));
-    QCOMPARE(compositeImg.pixelColor(24 + expectedMainW + 10, 24 + expectedMainH / 2), QColor(0, 0, 0, 255));
-    // Main window color on the left
-    const QColor mainSample = compositeImg.pixelColor(24 + expectedMainW / 2, 24 + expectedMainH / 2);
-    QCOMPARE(mainSample.red(), 0x1e);
-    QCOMPARE(mainSample.green(), 0x88);
-    QCOMPARE(mainSample.blue(), 0xe5);
-    // Overlay window color on the right (vertically centered)
-    const QColor overlaySample =
-        compositeImg.pixelColor(24 + expectedMainW + 20 + expectedOverlayW / 2, compositeImg.height() / 2);
-    QCOMPARE(overlaySample.red(), 0x43);
-    QCOMPARE(overlaySample.green(), 0xa0);
-    QCOMPARE(overlaySample.blue(), 0x47);
+    // Verify all 3 timed composites have solid black #000000 canvas + expected distinct main window colors.
+    struct ShotExpectation {
+      QString path;
+      QColor expectedMain;
+    };
+    const ShotExpectation expectations[] = {
+        {shot0Path, QColor(0x1e, 0x88, 0xe5)},
+        {shot1Path, QColor(0xe5, 0x39, 0x35)},
+        {shot2Path, QColor(0xfb, 0x8c, 0x00)},
+    };
+    for (const auto& exp : expectations) {
+      QImage img;
+      QVERIFY2(img.load(exp.path, "PNG"), qPrintable(exp.path));
+      QCOMPARE(img.width(), 24 + expectedMainW + 20 + expectedOverlayW + 24);
+      QCOMPARE(img.height(), 24 + qMax(expectedMainH, expectedOverlayH) + 24);
+      QCOMPARE(img.pixelColor(4, 4), QColor(0, 0, 0, 255));
+      QCOMPARE(img.pixelColor(24 + expectedMainW + 10, 24 + expectedMainH / 2), QColor(0, 0, 0, 255));
+      const QColor mainSample = img.pixelColor(24 + expectedMainW / 2, 24 + expectedMainH / 2);
+      QCOMPARE(mainSample.red(), exp.expectedMain.red());
+      QCOMPARE(mainSample.green(), exp.expectedMain.green());
+      QCOMPARE(mainSample.blue(), exp.expectedMain.blue());
+      const QColor overlaySample = img.pixelColor(24 + expectedMainW + 20 + expectedOverlayW / 2, img.height() / 2);
+      QCOMPARE(overlaySample.red(), 0x43);
+      QCOMPARE(overlaySample.green(), 0xa0);
+      QCOMPARE(overlaySample.blue(), 0x47);
+    }
   }
 
   void reportsErrorWhenTargetWindowIsMissing() {
     ScreenshotCapturePlan plan;
     plan.main_window = nullptr;
     plan.overlay_window = nullptr;
-    plan.composite_output_path = QStringLiteral("/tmp/unused.png");
+    plan.shots.push_back({QStringLiteral("/tmp/unused.png"), 0LL});
 
     ScreenshotCaptureSession session(std::move(plan), 10, 100);
     QSignalSpy finishedSpy(&session, &ScreenshotCaptureSession::finished);

@@ -133,7 +133,7 @@ The music analysis binary uses `beatglass-music-cli [--help] [--version] <audio-
 | `beatglass-cli` | `--` | End option parsing so a filename beginning with `-` is accepted. |
 | `beatglass-desktop` | `--help`, `-h` | Print desktop CLI usage and exit successfully. |
 | `beatglass-desktop` | `--database <path>` | Select the SQLite storage path; the first occurrence wins. |
-| `beatglass-desktop` | `--screenshot [<path>]` | Capture both the main window and DJ overlay window composited side-by-side onto a solid black (`#000000`) PNG (also `--screenshot=<path>`), print the saved path to stdout, and exit. Enforces `.png` output only (appends `.png` if omitted; rejects non-`.png` extensions). Defaults to the current working directory when invoked from a shell or the OS screenshots folder otherwise. |
+| `beatglass-desktop` | `--screenshot [<path>] [<MM:SS.F>]` | Capture both the main window and DJ overlay window composited side-by-side onto a solid black (`#000000`) PNG, print each saved path to stdout, and exit. May be repeated with unique output paths and unique `MM:SS.F` delays (minutes:seconds.fractional-seconds, 1–9 digits, e.g. `00:00.00` or `00:02.50`); also accepts `--screenshot=<path> [<MM:SS.F>]` and `--screenshot <MM:SS.F>`. Enforces `.png` output only (appends `.png` if omitted; rejects non-`.png` extensions) and defaults to the shell cwd or OS screenshots folder. |
 | `beatglass-desktop` | `--screenshot-overlay [<path>]` | Show and capture only the rendered DJ overlay window as PNG (also `--screenshot-overlay=<path>`), print the saved path to stdout, and exit; enforces `.png` output and may be combined with `--screenshot`. |
 
 Unknown options, missing values, duplicate `--replay`/`--json`, and a missing
@@ -153,7 +153,7 @@ shipped binaries.
 | `beatglass-cli` | `--json` | off | Emits one JSON result, or JSON Lines with `--replay`; `bpm` may be `null`. |
 | `beatglass-cli` | `--` | none | Ends option parsing so an input beginning with `-` is treated as a path. |
 | `beatglass-desktop` | `--database <path>` | application default | Selects the SQLite storage path; the first occurrence wins and later arguments are passed to Qt. |
-| `beatglass-desktop` | `--screenshot [<path>]` | shell cwd or OS screenshots dir | Captures both the main window and DJ overlay window composited side-by-side on a `#000000` PNG, prints the saved path to stdout, and exits; accepts `--screenshot=<path>` and enforces `.png` only. |
+| `beatglass-desktop` | `--screenshot [<path>] [<MM:SS.F>]` | shell cwd or OS screenshots dir | Captures both the main window and DJ overlay window composited side-by-side on a `#000000` PNG, prints each saved path to stdout, and exits; repeatable with unique paths and `MM:SS.F` delays, accepts `--screenshot=<path> [<MM:SS.F>]` and `--screenshot <MM:SS.F>`, and enforces `.png` only. |
 | `beatglass-desktop` | `--screenshot-overlay [<path>]` | shell cwd or OS screenshots dir | Shows and captures only the rendered DJ overlay window as PNG, prints the saved path to stdout, and exits; accepts `--screenshot-overlay=<path>` and enforces `.png` only. |
 
 Unknown CLI options, missing values, duplicate `--replay`/`--json`, and a

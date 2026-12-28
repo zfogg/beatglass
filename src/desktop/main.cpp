@@ -58,24 +58,13 @@ int main(int argc, char** argv) {
   beatglass::desktop::ScreenshotCapturePlan screenshotPlan;
   if (cli.has_screenshot_request()) {
     const auto env = beatglass::desktop::capture_runtime_environment();
-    if (cli.main_screenshot.enabled) {
-      const auto resolved =
-          beatglass::desktop::resolve_screenshot_path(cli.main_screenshot.explicit_path, env, false);
-      if (!resolved.ok) {
-        std::cerr << "error: " << resolved.error.toStdString() << '\n';
-        return 1;
-      }
-      screenshotPlan.composite_output_path = resolved.path;
+    const auto schedule = beatglass::desktop::resolve_screenshot_schedule(cli, env);
+    if (!schedule.ok) {
+      std::cerr << "error: " << schedule.error.toStdString() << '\n';
+      return 1;
     }
-    if (cli.overlay_screenshot.enabled) {
-      const auto resolved =
-          beatglass::desktop::resolve_screenshot_path(cli.overlay_screenshot.explicit_path, env, true);
-      if (!resolved.ok) {
-        std::cerr << "error: " << resolved.error.toStdString() << '\n';
-        return 1;
-      }
-      screenshotPlan.overlay_output_path = resolved.path;
-    }
+    screenshotPlan.shots = std::move(schedule.shots);
+    screenshotPlan.overlay_output_path = schedule.overlay_output_path;
   }
 
   Metadata metadata;
@@ -169,12 +158,13 @@ int main(int argc, char** argv) {
     }
 
     screenshotSession = std::make_unique<beatglass::desktop::ScreenshotCaptureSession>(std::move(screenshotPlan));
-    QObject::connect(screenshotSession.get(), &beatglass::desktop::ScreenshotCaptureSession::finished, &app,
-                     [&app, &overlayController](bool ok, const QStringList& savedPaths, const QString& error) {
-                       for (const QString& path : savedPaths) {
-                         std::cout << path.toStdString() << '\n';
-                       }
+    QObject::connect(screenshotSession.get(), &beatglass::desktop::ScreenshotCaptureSession::shotCaptured, &app,
+                     [](const QString& path) {
+                       std::cout << path.toStdString() << '\n';
                        std::cout.flush();
+                     });
+    QObject::connect(screenshotSession.get(), &beatglass::desktop::ScreenshotCaptureSession::finished, &app,
+                     [&app, &overlayController](bool ok, const QStringList&, const QString& error) {
                        overlayController.hideOverlay();
                        if (!ok) {
                          std::cerr << "error: " << error.toStdString() << '\n';
