@@ -1,0 +1,7 @@
+interface:
+  display_name: "Beatglass Documentation"
+  short_description: "Maintain Beatglass Sphinx, MyST, and Hawkmoth docs"
+  default_prompt: "Use $beatglass-documentation to update Beatglass docs, API references, and run the Sphinx and Hawkmoth checks."
+
+policy:
+  allow_implicit_invocation: true

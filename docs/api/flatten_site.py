@@ -25,7 +25,7 @@ for page in output.glob("*.html"):
     text = text.replace('href="../design/', 'href="design/')
     text = text.replace('href="../../design/', 'href="design/')
     text = text.replace('href="../../tests/', 'href="tests/')
-    text = text.replace('href="../../skills/', 'href="skills/')
+    text = text.replace('href="../../.agents/', 'href=".agents/')
     text = text.replace('href="../../AGENTS.html"', 'href="AGENTS.html"')
     text = text.replace('href="../', 'href="docs/')
     page.write_text(text, encoding="utf-8")
