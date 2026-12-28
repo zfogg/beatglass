@@ -185,6 +185,11 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(kfr)
 
 add_library(beatglass_core STATIC lib/core/snapshot_publisher.cpp lib/core/offline_analysis.cpp lib/core/visualization.cpp lib/core/visualization_presentation.cpp lib/core/playback_session.cpp lib/core/waveform_cache.cpp lib/core/visualization_color_mapping.cpp lib/capture/file/playback_pcm_queue.cpp)
+if(WIN32)
+  target_sources(beatglass_core PRIVATE lib/util/time_windows.cpp)
+else()
+  target_sources(beatglass_core PRIVATE lib/util/time_unix.cpp)
+endif()
 install(TARGETS beatglass_core
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -631,7 +636,7 @@ if(BUILD_TESTING)
   add_custom_target(beatglass_all_tests)
   FetchContent_Declare(Catch2 URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.8.1.tar.gz URL_HASH SHA256=18b3f70ac80fccc340d8c6ff0f339b2ae64944782f8d2fca2bd705cf47cadb79)
   FetchContent_MakeAvailable(Catch2)
-  add_executable(beatglass_tests tests/unit/library_job_executor_test.cpp tests/unit/presentation_gate_test.cpp tests/unit/source_presentation_gate_test.cpp tests/unit/job_lifecycle_test.cpp tests/unit/source_lifecycle_test.cpp tests/unit/audio_queue_test.cpp tests/unit/audio_clock_test.cpp tests/unit/stream_continuity_test.cpp tests/unit/tracking_machine_test.cpp tests/unit/snapshot_publisher_test.cpp)
+  add_executable(beatglass_tests tests/unit/library_job_executor_test.cpp tests/unit/presentation_gate_test.cpp tests/unit/source_presentation_gate_test.cpp tests/unit/job_lifecycle_test.cpp tests/unit/source_lifecycle_test.cpp tests/unit/audio_queue_test.cpp tests/unit/audio_clock_test.cpp tests/unit/time_test.cpp tests/unit/stream_continuity_test.cpp tests/unit/tracking_machine_test.cpp tests/unit/snapshot_publisher_test.cpp)
   target_sources(beatglass_tests PRIVATE tests/unit/offline_analysis_test.cpp tests/unit/visualization_test.cpp tests/unit/visualization_presentation_test.cpp tests/unit/playback_session_test.cpp tests/unit/waveform_cache_test.cpp tests/unit/visualization_color_mapping_test.cpp)
   target_sources(beatglass_tests PRIVATE tests/unit/byte_source_test.cpp)
   target_sources(beatglass_tests PRIVATE lib/library/job_executor.cpp lib/library/catalog.cpp lib/library/source_detail.cpp tests/unit/library_catalog_test.cpp)

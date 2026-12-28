@@ -3,6 +3,7 @@
 #if defined(BEATGLASS_HAS_PIPEWIRE)
 #include "beatglass/capture/detail/pipewire_discovery.hpp"
 #include "beatglass/capture/detail/pipewire_stream_owner.hpp"
+#include "beatglass/util/time.h"
 #include <pipewire/pipewire.h>
 #include <pipewire/version.h>
 #include <spa/buffer/buffer.h>
@@ -12,7 +13,6 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <ctime>
 
 namespace beatglass::pipewire::detail {
 // This translation unit intentionally isolates PipeWire headers and the
@@ -21,19 +21,6 @@ namespace beatglass::pipewire::detail {
 // MonitorStream; it must never allocate, block, or touch UI/database state.
 static_assert(PW_VERSION_STREAM_EVENTS > 0, "PipeWire stream callback ABI required");
 static_assert(SPA_PARAM_Format > 0, "SPA_PARAM_FORMAT negotiation required");
-
-namespace {
-std::uint64_t monotonic_time_ns(bool& valid) noexcept {
-  timespec ts{};
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0) {
-    valid = true;
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
-           static_cast<std::uint64_t>(ts.tv_nsec);
-  }
-  valid = false;
-  return 0;
-}
-} // namespace
 
 class LinuxStreamOwner final : public StreamOwner {
 public:
@@ -266,7 +253,7 @@ private:
           owner.sample_rate_, source_sample_time);
     }
     if (!host_time_valid) {
-      host_time = monotonic_time_ns(host_time_valid);
+      host_time = beatglass::util::monotonic_time_ns(host_time_valid);
     }
 
     const auto samples = std::span<const float>(
