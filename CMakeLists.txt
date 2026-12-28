@@ -178,11 +178,14 @@ set(KFR_ENABLE_MULTIARCH OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTS OFF CACHE BOOL "" FORCE)
 set(ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(KFR_ENABLE_ASMTEST OFF CACHE BOOL "" FORCE)
+set(KFR_INSTALL_HEADERS OFF CACHE BOOL "" FORCE)
+set(KFR_INSTALL_LIBRARIES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   kfr
   URL https://github.com/kfrlib/kfr/archive/refs/tags/6.3.1.tar.gz
   URL_HASH SHA512=2bf6698efc4eb577104308bcb0477bf631f39848842129993222227fcaad7793e776c04dbe7ec66b155018a5e9f09c15fe0864576860362effc63ced8f22bba5)
 FetchContent_MakeAvailable(kfr)
+set_property(DIRECTORY "${kfr_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 
 add_library(beatglass_core STATIC lib/core/snapshot_publisher.cpp lib/core/offline_analysis.cpp lib/core/visualization.cpp lib/core/visualization_presentation.cpp lib/core/playback_session.cpp lib/core/waveform_cache.cpp lib/core/visualization_color_mapping.cpp lib/capture/file/playback_pcm_queue.cpp)
 if(WIN32)
@@ -190,12 +193,15 @@ if(WIN32)
 else()
   target_sources(beatglass_core PRIVATE lib/util/time_unix.cpp)
 endif()
-install(TARGETS beatglass_core
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY include/beatglass
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+option(BEATGLASS_INSTALL_DEV_LIBS "Install static libraries and C++ headers" OFF)
+if(BEATGLASS_INSTALL_DEV_LIBS)
+  install(TARGETS beatglass_core
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(DIRECTORY include/beatglass
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 target_compile_features(beatglass_core PUBLIC cxx_std_20)
 target_include_directories(beatglass_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(beatglass_core PUBLIC kfr kfr_dft)
