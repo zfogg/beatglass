@@ -1,4 +1,5 @@
 #include "capture_monitor_bridge.hpp"
+#include "beatglass/core/telemetry.hpp"
 
 QString CaptureMonitorBridge::status() const {
   if (!external_status_.isEmpty()) return external_status_;
@@ -12,7 +13,10 @@ QString CaptureMonitorBridge::status() const {
 }
 
 bool CaptureMonitorBridge::start() {
+  beatglass::telemetry::SpanScope span(beatglass::telemetry::OperationId::capture_connect);
+  span.set_attribute("beatglass.capture.backend", "desktop_bridge");
   const bool ok = lifecycle_.start().has_value();
+  if (!ok) span.set_error("capture.start.rejected", "Capture monitor bridge failed to start");
   if (ok) {
     external_status_.clear();
     emit startRequested();

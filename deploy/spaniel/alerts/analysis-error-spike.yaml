@@ -1,0 +1,31 @@
+version: 1
+id: beatglass-analysis-error-spike
+name: Beatglass library analysis error spike
+query: |-
+    SELECT
+      count(*) AS value
+    FROM spans
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND name IN (
+        'beatglass.library.analysis',
+        'beatglass.library.publish',
+        'beatglass.dsp.file_analyze'
+      )
+      AND status_code = 2
+      AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+    kind: threshold
+    operator: '>'
+    threshold: 5
+pending_for: 1m0s
+cooldown: 5m0s
+repeat_interval: 0s
+severity: warning
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Check codec errors, unreadable/changed files, or transactional publish failures in beatglass-library-analysis.
+    summary: More than 5 failed library or DSP analysis spans in 5 minutes

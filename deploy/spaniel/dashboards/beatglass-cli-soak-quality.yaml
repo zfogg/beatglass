@@ -1,0 +1,211 @@
+version: 1
+id: beatglass-cli-soak-quality
+name: Beatglass CLI, Soak Memory & Telemetry Quality
+description: Multi-hour soak RSS memory trend, CLI/replay latency, Spaniel lint warnings, and failed traces for $service.
+magic_variables:
+  - name: session_id
+    kind: string
+variables:
+  - name: service
+    kind: string
+    source: spans.service_name
+    default_value: beatglass
+  - name: window_minutes
+    kind: number
+    source: |
+      SELECT
+        60 AS value
+    default_value: "60"
+panels:
+  - title: Session trace count
+    display_type: single_value
+    query: |-
+      SELECT
+        count(DISTINCT trace_id) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+    settings:
+      unit: traces
+    layout:
+      h: 1
+      w: 4
+      x: 1
+      "y": 1
+    position: 0
+  - title: Error rate (%)
+    display_type: single_value
+    query: |-
+      SELECT
+        round(
+          100.0 * count(*) FILTER (WHERE status_code = 2) / nullif(count(*), 0),
+          2
+        ) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+    settings:
+      unit: '%'
+    layout:
+      h: 1
+      w: 4
+      x: 5
+      "y": 1
+    position: 1
+  - title: OTel lint warnings (session)
+    display_type: single_value
+    query: |-
+      SELECT
+        count(*) AS value
+      FROM lint_warnings
+      WHERE
+        session_id = $session_id
+    settings:
+      unit: warnings
+    layout:
+      h: 1
+      w: 4
+      x: 9
+      "y": 1
+    position: 2
+  - title: Process RSS memory (MiB) — soak leak monitor
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (timestamp_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        round(max(value) / 1048576.0, 2) AS value
+      FROM metrics
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.process.rss_bytes'
+        AND timestamp_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: MiB
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 2
+    position: 3
+  - title: CLI runs by mode (p95 ms)
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        CASE
+          WHEN json_extract_string(attributes, '$."beatglass.cli.replay"') = 'true'
+          THEN 'replay'
+          ELSE 'offline'
+        END AS label,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 2) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.cli.run'
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 2
+    position: 4
+  - title: Telemetry findings & OTel lint summary
+    display_type: table
+    query: |-
+      SELECT
+        source,
+        severity,
+        kind,
+        count(*) AS occurrences,
+        round(sum(wasted_ns) / 1000000.0, 2) AS wasted_ms
+      FROM telemetry_findings
+      WHERE
+        session_id = $session_id
+      GROUP BY
+        1,
+        2,
+        3
+      ORDER BY
+        occurrences DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 3
+    position: 5
+  - title: Recent error or slow traces
+    display_type: trace_list
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        trace_id,
+        min(service_name) AS service_name,
+        arg_min(name, start_ns) AS root_name,
+        max(end_ns) - min(start_ns) AS duration_ns,
+        count(*) AS span_count,
+        max(status_code) AS status_code
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        trace_id
+      ORDER BY
+        status_code DESC,
+        duration_ns DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 3
+    position: 6

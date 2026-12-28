@@ -1,4 +1,5 @@
 #include "beatglass/capture/coreaudio_source_internal.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include <utility>
 
 namespace beatglass::coreaudio {
@@ -50,7 +51,9 @@ EnumerationResult SourceAdapter::enumerate() {
   catch (...) { return {EnumerationOutcome::error, {}, SourceError::backend_error, "Core Audio enumeration failed"}; }
 }
 SourceStartResult SourceAdapter::start(const std::string& id, AudioSource::Consumer consumer) {
-  if (!backend_) return {{}, SourceError::backend_error, "Core Audio backend unavailable"};
+  telemetry::SpanScope span(telemetry::OperationId::capture_connect);
+  span.set_attribute("beatglass.capture.backend", "coreaudio");
+  if (!backend_) { span.set_error("capture.backend_unavailable", "Core Audio backend unavailable"); return {{}, SourceError::backend_error, "Core Audio backend unavailable"}; }
   if (!consumer) return {{}, SourceError::backend_error, "Audio consumer required"};
   if (id.empty() || id.find('\0') != std::string::npos || id.find_first_not_of(" \t\r\n") == std::string::npos)
     return {{}, SourceError::not_found, "Output source id required"};
@@ -117,6 +120,10 @@ bool SourceAdapter::stop() noexcept {
 SourceStatus SourceAdapter::status() const { return status_; }
 void SourceAdapter::interrupt(const TapStatus& native) {
   if (!attempt_ || lifecycle_.state() != SourceState::running) return;
+  telemetry::record_metric(telemetry::MetricId::capture_discontinuities, 1.0);
+  telemetry::SpanScope span(telemetry::OperationId::capture_discontinuity);
+  span.set_attribute("beatglass.capture.backend", "coreaudio");
+  span.set_error("capture.coreaudio.interrupted", native.message.empty() ? "Core Audio stream interrupted" : native.message);
   ++sequence_;
   const auto result = lifecycle_.notify(*attempt_, sequence_, SourceState::interrupted);
   anchor_.reset(); running_acknowledged_ = false;

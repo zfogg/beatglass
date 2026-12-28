@@ -96,3 +96,15 @@ jobs:
       - run: cmake -S . -B build -DBUILD_TESTING=ON -DBEATGLASS_BUILD_PIPEWIRE=ON
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure
+
+  telemetry-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install -y clang ninja-build libsqlite3-dev libssl-dev libpcre2-dev
+      - run: cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBUILD_TESTING=ON -DBEATGLASS_ENABLE_TELEMETRY=ON -DBEATGLASS_BUILD_LIBRARY_PROTOTYPE=ON -DBEATGLASS_BUILD_LIBRARY_FINGERPRINT=ON
+      - run: cmake --build build --target beatglass_tests beatglass_telemetry_probe --parallel 4
+      - run: ./build/beatglass_tests "[telemetry]"
+      - run: ctest --test-dir build -L telemetry --output-on-failure

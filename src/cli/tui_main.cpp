@@ -1,4 +1,5 @@
 #include "beatglass/core/file_analysis.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "beatglass/cli/navigation.hpp"
 #include "state_label.hpp"
 #include <ftxui/component/component.hpp>
@@ -38,6 +39,14 @@ std::vector<Track> discover(const std::filesystem::path& root) {
 
 int main(int argc, char** argv) {
   using namespace ftxui;
+  beatglass::telemetry::TelemetryConfig otel_config;
+  otel_config.service_name = "beatglass";
+  otel_config.service_version = BEATGLASS_VERSION;
+  otel_config.command_name = "beatglass-tui";
+  otel_config.argc = argc;
+  otel_config.argv = argv;
+  beatglass::telemetry::TelemetrySession otel_session(otel_config);
+  beatglass::telemetry::SpanScope tui_span(beatglass::telemetry::OperationId::cli_run);
   std::filesystem::path root = argc > 1 ? argv[1] : std::filesystem::current_path();
   beatglass::cli::NavigationModel navigation;
   auto tracks = discover(root);

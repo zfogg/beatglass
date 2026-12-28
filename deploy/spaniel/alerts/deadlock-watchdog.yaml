@@ -1,0 +1,32 @@
+version: 1
+id: beatglass-deadlock-watchdog
+name: Beatglass thread deadlock or UI stall detected
+query: |-
+    SELECT
+      span_id AS event_id,
+      trace_id,
+      span_id,
+      service_name,
+      name,
+      status_message
+    FROM spans
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND (
+        name = 'beatglass.watchdog.deadlock'
+        OR json_extract_string(attributes, '$."error.type"') = 'thread.deadlock'
+      )
+      AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+    kind: event
+pending_for: 0s
+cooldown: 2m0s
+repeat_interval: 0s
+severity: critical
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Inspect the watchdog span and any partial parent snapshot span emitted by gotel.
+    summary: Watchdog detected a blocked GUI thread or mutex deadlock (>=2s)

@@ -1,0 +1,28 @@
+version: 1
+id: beatglass-viz-frame-budget-breach
+name: Beatglass visualization 60Hz frame budget breach
+query: |-
+    SELECT
+      quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+    FROM spans
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND name IN ('beatglass.viz.render', 'beatglass.overlay.update')
+      AND start_ns > epoch_ns(current_timestamp) - 120000000000
+    HAVING
+      count(*) >= 5
+condition:
+    kind: threshold
+    operator: '>'
+    threshold: 16.6
+pending_for: 1m0s
+cooldown: 5m0s
+repeat_interval: 0s
+severity: warning
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: KFR FFT/waveform processing or overlay presentation is stalling the UI budget; inspect beatglass-ui-playback-viz.
+    summary: Visualization/overlay p95 frame time exceeded 16.6ms (60Hz budget)

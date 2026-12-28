@@ -1,4 +1,5 @@
 #include "beatglass/core/waveform_cache.hpp"
+#include "beatglass/core/telemetry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,12 +10,19 @@ namespace beatglass {
 
 std::vector<WaveformBucket> extract_waveform_envelope(std::span<const float> samples,
                                                       std::uint32_t bucket_count) {
-  if (samples.empty() || bucket_count == 0 || bucket_count > samples.size())
+  telemetry::SpanScope span(telemetry::OperationId::dsp_waveform_extract);
+  span.set_attribute("beatglass.waveform.samples", static_cast<std::int64_t>(samples.size()));
+  span.set_attribute("beatglass.waveform.buckets", static_cast<std::int64_t>(bucket_count));
+  if (samples.empty() || bucket_count == 0 || bucket_count > samples.size()) {
+    span.set_error("waveform.invalid_args", "Empty PCM or invalid zoom");
     throw std::invalid_argument("waveform extraction requires nonempty PCM and valid zoom");
+  }
   if (std::any_of(samples.begin(), samples.end(), [](float value) {
         return !std::isfinite(value) || value < -1.0f || value > 1.0f;
-      }))
+      })) {
+    span.set_error("waveform.nonfinite_pcm", "Non-finite or out-of-range PCM");
     throw std::invalid_argument("waveform PCM must be finite and normalized");
+  }
   std::vector<WaveformBucket> result;
   result.reserve(bucket_count);
   for (std::uint32_t bucket = 0; bucket < bucket_count; ++bucket) {

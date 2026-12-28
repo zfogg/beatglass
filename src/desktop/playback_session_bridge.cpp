@@ -1,4 +1,5 @@
 #include "playback_session_bridge.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "platform/audio_backends.hpp"
 
 QString PlaybackSessionBridge::state() const {
@@ -21,7 +22,11 @@ void PlaybackSessionBridge::setDeviceId(int id) noexcept {
 }
 
 bool PlaybackSessionBridge::open(qulonglong epoch) {
+  beatglass::telemetry::SpanScope span(beatglass::telemetry::OperationId::playback_command);
+  span.set_attribute("beatglass.playback.action", "open");
+  span.set_attribute("beatglass.playback.epoch", static_cast<std::int64_t>(epoch));
   const bool ok = session_.start(epoch);
+  if (!ok) beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::playback_underruns, 1.0);
   if (ok) { emit epochChanged(); emit stateChanged(); emit changed(); }
   return ok;
 }
@@ -59,7 +64,12 @@ void PlaybackSessionBridge::stop() {
 }
 
 bool PlaybackSessionBridge::seek(qulonglong frame, qulonglong epoch) {
+  beatglass::telemetry::SpanScope span(beatglass::telemetry::OperationId::playback_command);
+  span.set_attribute("beatglass.playback.action", "seek");
+  span.set_attribute("beatglass.playback.frame", static_cast<std::int64_t>(frame));
+  span.set_attribute("beatglass.playback.epoch", static_cast<std::int64_t>(epoch));
   const bool ok = session_.seek(frame, epoch);
+  if (!ok) beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::playback_underruns, 1.0);
   if (ok && native_) { native_->stop(); native_running_ = false; }
   if (ok) { emit epochChanged(); emit changed(); }
   return ok;

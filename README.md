@@ -349,3 +349,23 @@ This is an isolated review increment, not a functioning library backend. File ha
 The experimental CLI also accepts `--json`, alone or with `--replay`. Normal JSON output is one object; replay emits one JSON object per observed block followed by a final result object (JSON Lines). `schema_version` is 1, `observed_through` is an exclusive frame boundary, `duration_seconds` is derived from decoded frames and sample rate, and `bpm: null` means unknown. The beat count covers the current acquisition. These are preliminary tempo-only outputs: they do not contain key or chord estimates, and replay runs without real-time pacing. Errors are reported on stderr with a nonzero exit status; a replay error can leave a partial JSON Lines stream without a final result.
 
 The optional `BEATGLASS_BUILD_LIBRARY_FINGERPRINT` setting (with `BEATGLASS_BUILD_LIBRARY_PROTOTYPE`) builds provisional bounded SHA-256 file evidence using OpenSSL. Its digest identifies the observed byte stream, not a separately opened decoder or a stable filesystem identity; it must not alone authorize cache reuse.
+
+## OpenTelemetry & Spaniel Observability
+
+Build with `-DBEATGLASS_ENABLE_TELEMETRY=ON` to enable OpenTelemetry traces, metrics, correlated logs, and named SQLite query tracing backed by [`zfogg/gotel`](https://github.com/zfogg/gotel). When disabled (the default), all telemetry calls in `include/beatglass/core/telemetry.hpp` compile to zero-overhead no-ops. Real-time audio callbacks never invoke telemetry APIs directly; consumer, worker, and UI threads observe lock-free counters and publish spans and metrics off the audio thread.
+
+Run the local [`zfogg/spaniel`](https://github.com/zfogg/spaniel) collector with Docker Compose:
+
+```sh
+docker compose -p beatglass up -d
+```
+
+- **Spaniel UI / API / MCP**: `http://127.0.0.1:28081` (MCP endpoint `http://127.0.0.1:28081/mcp`, configured in `.agents/plugins/beatglass-mcp/mcp_config.json`)
+- **OTLP gRPC**: `127.0.0.1:28084`
+- **OTLP HTTP**: `127.0.0.1:28085`
+
+Send telemetry from Beatglass binaries using `BEATGLASS_OTEL=1` (defaults to `http://127.0.0.1:28085`) or standard `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `OTEL_SDK_DISABLED` environment variables.
+
+Declarative dashboards (`deploy/spaniel/dashboards/*.yaml`) and alerts (`deploy/spaniel/alerts/*.yaml`) are mounted into Spaniel and live-reloaded automatically:
+- **Dashboards (5)**: `beatglass-live-dj`, `beatglass-library-analysis`, `beatglass-sqlite-storage`, `beatglass-ui-playback-viz`, `beatglass-cli-soak-quality`
+- **Alerts (7)**: `beatglass-audio-dropouts`, `beatglass-capture-discontinuity-storm`, `beatglass-analysis-error-spike`, `beatglass-sqlite-slow-or-locked`, `beatglass-viz-frame-budget-breach`, `beatglass-deadlock-watchdog`, `beatglass-critical-log-errors`

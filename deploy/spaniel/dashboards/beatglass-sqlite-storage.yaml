@@ -1,0 +1,257 @@
+version: 1
+id: beatglass-sqlite-storage
+name: Beatglass SQLite Cache & Collection Queries
+description: Named SQLite query latency, call frequency, transactional publish conflicts, and Spaniel database findings via gotel_sqlite for $service.
+magic_variables:
+  - name: session_id
+    kind: string
+variables:
+  - name: service
+    kind: string
+    source: spans.service_name
+    default_value: beatglass
+  - name: window_minutes
+    kind: number
+    source: |
+      SELECT
+        60 AS value
+    default_value: "60"
+panels:
+  - title: Busiest named SQLite queries
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."gotel.db.query.name"'),
+          name
+        ) AS label,
+        count(*) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (
+          name LIKE 'beatglass.db.%'
+          OR json_extract_string(attributes, '$."db.system.name"') = 'sqlite'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 12
+    settings:
+      unit: calls
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 1
+    position: 0
+  - title: Slowest named SQLite queries (p95 ms)
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."gotel.db.query.name"'),
+          name
+        ) AS label,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 3) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (
+          name LIKE 'beatglass.db.%'
+          OR json_extract_string(attributes, '$."db.system.name"') = 'sqlite'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 12
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 1
+    position: 1
+  - title: SQLite publish transaction latency (p95 ms)
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (start_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM spans
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.library.publish'
+        AND start_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 2
+    position: 2
+  - title: Retryable runs backlog
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (timestamp_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        max(value) AS value
+      FROM metrics
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.library.retryable_runs'
+        AND timestamp_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: runs
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 2
+    position: 3
+  - title: Named SQLite query statistics
+    display_type: table
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."gotel.db.query.name"'),
+          name
+        ) AS query_name,
+        count(*) AS calls,
+        round(avg(duration_ns) / 1000000.0, 3) AS mean_ms,
+        round(quantile_cont(duration_ns, 0.95) / 1000000.0, 3) AS p95_ms,
+        round(max(duration_ns) / 1000000.0, 3) AS max_ms,
+        count(*) FILTER (WHERE status_code = 2) AS errors
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (
+          name LIKE 'beatglass.db.%'
+          OR json_extract_string(attributes, '$."db.system.name"') = 'sqlite'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        p95_ms DESC
+    settings: {}
+    layout:
+      h: 1
+      w: 12
+      x: 1
+      "y": 3
+    position: 4
+  - title: Slow SQLite spans
+    display_type: span_list
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        trace_id,
+        span_id,
+        service_name,
+        name,
+        duration_ns,
+        status_code
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (
+          name LIKE 'beatglass.db.%'
+          OR json_extract_string(attributes, '$."db.system.name"') = 'sqlite'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      ORDER BY
+        duration_ns DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      h: 1
+      w: 12
+      x: 1
+      "y": 4
+    position: 5
