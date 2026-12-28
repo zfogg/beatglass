@@ -1,6 +1,11 @@
 """Verify recursive catalog selection focuses analysis."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     assert 'Selected recursive audio source ' in QML
     assert 'analyzeSelectedAudio.forceActiveFocus()' in QML

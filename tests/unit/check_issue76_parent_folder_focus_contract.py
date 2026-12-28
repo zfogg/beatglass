@@ -1,6 +1,11 @@
 """Verify parent-folder navigation announces and restores browser focus."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     for marker in ("window.browseFolder = files.parentFolder", "Moved to the parent Library folder", "browser.forceActiveFocus()"):
         assert marker in QML, marker

@@ -1,13 +1,16 @@
 """Contract checks for keyboard semantics on persisted recovery confirmation."""
 
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
-QML = Path(__file__).parents[2] / "src" / "desktop" / "qml" / "Main.qml"
 
 
 def main() -> None:
-    source = QML.read_text(encoding="utf-8")
+    source = read_desktop_qml()
     required = [
         'standardButtons: Dialog.Ok | Dialog.Cancel',
         'Accessible.description: "Confirm to remove only the selected retry record. Enter confirms; Escape cancels. The source audio file is never changed. Cancel returns focus to the discard control."',

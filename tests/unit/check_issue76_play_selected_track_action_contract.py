@@ -1,6 +1,11 @@
 """Verify Play selected uses a guarded result-aware action."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     for marker in ("function playSelectedLibraryTrack()", "window.playbackBridge.openSource(window.selectedAudioUrl", "Playing selected Library source", "window.playSelectedLibraryTrack()"):
         assert marker in QML, marker

@@ -1,13 +1,16 @@
 """Contract checks for the safe keyboard entry point to persisted discard."""
 
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
-QML = Path(__file__).parents[2] / "src" / "desktop" / "qml" / "Main.qml"
 
 
 def main() -> None:
-    source = QML.read_text(encoding="utf-8")
+    source = read_desktop_qml()
     required = [
         'objectName: "persistedRecoveryDiscardShortcut"',
         'sequence: "Ctrl+Shift+D"',

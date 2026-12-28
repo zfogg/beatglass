@@ -6,12 +6,16 @@ the visual audit documents; it does not replace native or runtime testing.
 """
 
 from pathlib import Path
+import sys
 import re
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
-    qml = (root / "src" / "desktop" / "qml" / "Main.qml").read_text(encoding="utf-8")
+    qml = read_desktop_qml(root)
     # QML formatting is intentionally compact in a few production sections;
     # contract checks should validate semantics, not whether a declaration was
     # wrapped across one or several physical lines.

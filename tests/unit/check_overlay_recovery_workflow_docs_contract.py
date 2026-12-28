@@ -1,7 +1,11 @@
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
-qml = Path("src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+qml = read_desktop_qml()
 docs = Path("docs/overlay-recovery-workflow.md").read_text(encoding="utf-8")
 rendering = Path("docs/overlay-recovery-workflow.svg").read_text(encoding="utf-8")
 

@@ -1,8 +1,12 @@
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 readme = Path("README.md").read_text(encoding="utf-8")
 states = Path("design/v1/STATES.md").read_text(encoding="utf-8")
-qml = Path("src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+qml = read_desktop_qml()
 for theme in ("Light", "Dark", "High contrast", "Purple", "Blue", "Yellow"):
     assert theme in readme
     assert theme in qml

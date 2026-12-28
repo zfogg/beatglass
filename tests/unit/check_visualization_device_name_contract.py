@@ -1,8 +1,12 @@
 """Verify device recovery status names overlay recovery readiness."""
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 root = Path(__file__).resolve().parents[2]
-qml = (root / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+qml = read_desktop_qml(root)
 required = [
     'objectName: "visualizationDeviceRecoveryState"',
     'Accessible.name: "Visualization device recovery state, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text',

@@ -1,10 +1,14 @@
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = (ROOT / "src/desktop/playback_session_bridge.hpp").read_text(encoding="utf-8")
 SOURCE = (ROOT / "src/desktop/playback_session_bridge.cpp").read_text(encoding="utf-8")
-QML = (ROOT / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+QML = read_desktop_qml(ROOT)
 
 
 MARKERS = {

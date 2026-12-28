@@ -1,6 +1,11 @@
 """Verify the recursive results focus shortcut."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     assert 'objectName: "libraryRecursiveResultsFocusShortcut"' in QML
     assert 'sequence: "Ctrl+Alt+Shift+R"' in QML

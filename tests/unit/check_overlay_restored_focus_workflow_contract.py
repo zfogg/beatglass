@@ -1,7 +1,12 @@
 """Contract coverage for native overlay restored focus workflow."""
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
 ROOT = Path(__file__).resolve().parents[2]
-QML = (ROOT / "src" / "desktop" / "qml" / "Main.qml").read_text(encoding="utf-8")
+QML = read_desktop_qml(ROOT)
 def test_restored_helper_activates_page_and_focuses_review() -> None:
     start = QML.index("function focusOverlayRestoredState")
     helper = QML[start : QML.index("Connections {", start)]

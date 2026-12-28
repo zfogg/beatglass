@@ -1,6 +1,11 @@
 """Verify parent navigation clears the selected audio source."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     assert 'window.clearSelectedAudio()\n                            window.browseFolder = files.parentFolder' in QML
     print("Issue #76 parent audio reset contract verified")

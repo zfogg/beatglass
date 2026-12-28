@@ -1,7 +1,11 @@
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
-qml = Path("src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+qml = read_desktop_qml()
 start = qml.index("    function unlockOverlayAndRestoreFocus()")
 end = qml.index("    function reapplyOverlaySettingsAndRestore()", start)
 block = qml[start:end]

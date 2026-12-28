@@ -1,6 +1,10 @@
 from pathlib import Path
+import sys
 
-qml = Path("src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+qml = read_desktop_qml()
 start = qml.index('objectName: "retryOverlay"')
 block = qml[start:start + 3200]
 assert 'DJ overlay retry requested' in block

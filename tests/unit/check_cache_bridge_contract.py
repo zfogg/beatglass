@@ -1,10 +1,14 @@
 """Dependency-light contract check for desktop cache lookup handoff."""
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 ROOT = Path(__file__).resolve().parents[2]
 header = (ROOT / "src/desktop/storage_recovery_bridge.hpp").read_text(encoding="utf-8")
 source = (ROOT / "src/desktop/storage_recovery_bridge.cpp").read_text(encoding="utf-8")
-qml = (ROOT / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+qml = read_desktop_qml(ROOT)
 required = {
     "QML cache properties": 'Q_PROPERTY(bool cacheHit READ cacheHit NOTIFY cachedResultChanged)',
     "QML lookup invokable": 'Q_INVOKABLE void findCached',

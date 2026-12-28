@@ -1,7 +1,11 @@
 """Executable contract for confirming cache reanalysis."""
 from pathlib import Path
+import sys
 
-qml = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+qml = read_desktop_qml()
 start = qml.index('objectName: "reanalyzeInvalidatedCache"')
 block = qml[start:start + 2600]
 for marker in ("reanalyzeCacheDialog.open()", 'objectName: "reanalyzeCacheDialog"', "storageRecovery.reanalyze(", "source audio file is not changed"):

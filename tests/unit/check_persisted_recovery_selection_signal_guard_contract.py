@@ -1,15 +1,18 @@
 """Contract checks for stale terminal signals across persisted run changes."""
 
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
 
 
 ROOT = Path(__file__).parents[2]
-QML = ROOT / "src" / "desktop" / "qml" / "Main.qml"
 DOC = ROOT / "docs" / "issue-76-visual-implementation-audit.md"
 
 
 def main() -> None:
-    source = QML.read_text(encoding="utf-8")
+    source = read_desktop_qml(ROOT)
     doc = DOC.read_text(encoding="utf-8")
     required = [
         'property bool persistedRecoverySelectionActivated: false',

@@ -1,7 +1,11 @@
 """Verify FFT bins are selectable with pointer and keyboard interaction."""
 from pathlib import Path
+import sys
 
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 
 def main() -> None:
     start = QML.index('property int selectedSpectrumBin')

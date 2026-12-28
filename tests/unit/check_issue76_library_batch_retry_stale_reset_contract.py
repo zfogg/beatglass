@@ -2,8 +2,12 @@
 """Portable regression contract for clearing stale evidence on batch retry."""
 
 from pathlib import Path
+import sys
 
-SOURCE = (Path(__file__).parents[2] / "src" / "desktop" / "qml" / "Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+SOURCE = read_desktop_qml()
 
 
 def main() -> None:

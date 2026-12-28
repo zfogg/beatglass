@@ -1,7 +1,11 @@
 """Executable UI contract for issue #4788's Add Folder workflow."""
 from pathlib import Path
+import sys
 
-qml = (Path(__file__).parents[2] / "src" / "desktop" / "qml" / "Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+qml = read_desktop_qml()
 required = (
     'objectName: "addFolder"', 'objectName: "addFolderDialog"', 'objectName: "addFolderPath"',
     'objectName: "addFolderProgress"', 'objectName: "addFolderRetry"', 'objectName: "addFolderCancel"',

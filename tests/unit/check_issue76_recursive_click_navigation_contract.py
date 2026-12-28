@@ -1,6 +1,11 @@
 """Verify recursive result activation selects the Library tab."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     assert 'recursiveResultsView.currentIndex = index\n                                navigation.currentIndex = 0' in QML
     print("Issue #76 recursive click navigation contract verified")

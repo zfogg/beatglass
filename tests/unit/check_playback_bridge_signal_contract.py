@@ -1,7 +1,11 @@
 """Verify playback QML consumes the bridge's single changed signal."""
 from pathlib import Path
+import sys
 
-qml = Path(__file__).parents[1].joinpath("..", "src", "desktop", "qml", "Main.qml").resolve().read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+qml = read_desktop_qml()
 start = qml.index("target: window.playbackBridge")
 block = qml[start: qml.index("target: window.endpointSelectionBridge", start)]
 if "function onChanged()" not in block:

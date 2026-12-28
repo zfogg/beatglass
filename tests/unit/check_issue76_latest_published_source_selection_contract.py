@@ -1,7 +1,11 @@
 """Executable contract for selecting the latest published batch source."""
 from pathlib import Path
+import sys
 
-qml = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+qml = read_desktop_qml()
 start = qml.index('objectName: "selectLatestPublishedSource"')
 block = qml[start:start + 1800]
 for marker in ("batchLastSource", "selectedAudioUrl", "selectedName", "metadataBridge.inspect", "Latest published analysis source selected"):

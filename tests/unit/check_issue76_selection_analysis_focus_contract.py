@@ -1,6 +1,11 @@
 """Verify selecting a Library source moves focus to its analysis action."""
 from pathlib import Path
-QML = (Path(__file__).resolve().parents[2] / "src/desktop/qml/Main.qml").read_text(encoding="utf-8")
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _qml_source import read_desktop_qml
+
+QML = read_desktop_qml()
 def main() -> None:
     for marker in ("selectedAudioUrl = url", "analyzeSelectedAudio.forceActiveFocus()", "prior analysis presentation is stale"):
         assert marker in QML, marker
