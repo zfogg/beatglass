@@ -18,8 +18,10 @@
 #include "beatglass/library/detail/job_executor.hpp"
 #endif
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
 #include <iostream>
@@ -40,6 +42,11 @@ int main(int argc, char** argv) {
   }
 
   QGuiApplication app(argc, argv);
+  QGuiApplication::setApplicationName(QStringLiteral("Beatglass"));
+  QGuiApplication::setOrganizationName(QStringLiteral("Beatglass"));
+  QGuiApplication::setDesktopFileName(QStringLiteral("org.beatglass.desktop"));
+  app.setWindowIcon(QIcon(QStringLiteral(":/icons/beatglass.svg")));
+  QQuickStyle::setStyle(QStringLiteral("Fusion"));
   const auto cli = beatglass::desktop::parse_desktop_cli(app.arguments());
   if (!cli.error.isEmpty()) {
     std::cerr << "error: " << cli.error.toStdString() << '\n'
@@ -113,7 +120,6 @@ int main(int argc, char** argv) {
                      captureMonitor.syncStatus(djBridge.status());
                    });
   endpointSelection.refresh();
-  endpointSelection.startWatching();
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("endpointSelection", &endpointSelection);
@@ -134,6 +140,8 @@ int main(int argc, char** argv) {
 
   engine.load(QUrl("qrc:/Main.qml"));
   if (engine.rootObjects().isEmpty()) return 1;
+
+  endpointSelection.startWatching();
 
   std::unique_ptr<beatglass::desktop::ScreenshotCaptureSession> screenshotSession;
   if (cli.has_screenshot_request()) {

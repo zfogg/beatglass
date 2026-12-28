@@ -519,6 +519,13 @@ if(BEATGLASS_BUILD_DESKTOP)
   install(TARGETS beatglass-desktop
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES src/desktop/icons/org.beatglass.desktop.desktop
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES src/desktop/icons/beatglass.svg
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+      RENAME org.beatglass.desktop.svg)
+  endif()
 endif()
 if((APPLE AND BEATGLASS_BUILD_DESKTOP) OR BEATGLASS_BUILD_MACOS_OVERLAY_TESTS)
   if(NOT BEATGLASS_BUILD_DESKTOP)

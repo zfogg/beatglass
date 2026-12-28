@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Beatglass
+GenericName=DJ & Audio Analysis Workspace
+Comment=Live system-output BPM, key, and chord monitor and local audio library analyzer
+Exec=beatglass-desktop
+Icon=org.beatglass.desktop
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=org.beatglass.desktop
