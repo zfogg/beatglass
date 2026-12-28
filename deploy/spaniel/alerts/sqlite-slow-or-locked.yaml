@@ -1,0 +1,37 @@
+version: 1
+id: beatglass-sqlite-slow-or-locked
+name: Beatglass SQLite slow or erroring queries
+query: |-
+    SELECT
+      greatest(
+        coalesce(quantile_cont(duration_ns / 1000000.0, 0.95), 0.0),
+        CASE
+          WHEN count(*) FILTER (WHERE status_code = 2) > 0 THEN 999.0
+          ELSE 0.0
+        END
+      ) AS value
+    FROM spans
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND (
+        name LIKE 'beatglass.db.%'
+        OR json_extract_string(attributes, '$."db.system.name"') = 'sqlite'
+      )
+      AND start_ns > epoch_ns(current_timestamp) - 300000000000
+    HAVING
+      count(*) > 0
+condition:
+    kind: threshold
+    operator: '>'
+    threshold: 50
+pending_for: 1m0s
+cooldown: 5m0s
+repeat_interval: 0s
+severity: warning
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Inspect beatglass-sqlite-storage for slow named queries, lock contention, or schema/prepare failures.
+    summary: Beatglass SQLite p95 query latency exceeded 50ms or a SQLite query errored

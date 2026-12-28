@@ -1,0 +1,26 @@
+version: 1
+id: beatglass-capture-discontinuity-storm
+name: Beatglass capture discontinuity storm
+query: |-
+    SELECT
+      count(*) AS value
+    FROM spans
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND name IN ('beatglass.capture.discontinuity', 'beatglass.tracking.reacquire')
+      AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+    kind: threshold
+    operator: '>'
+    threshold: 3
+pending_for: 30s
+cooldown: 5m0s
+repeat_interval: 0s
+severity: warning
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Indicates audio device flapping, format renegotiation errors, or clock drift on PipeWire/CoreAudio/WASAPI.
+    summary: Repeated audio capture discontinuities or tracking reacquisitions (>3 in 5m)

@@ -11,6 +11,7 @@
 #include "playback_session_bridge.hpp"
 #include "screenshot_cli.hpp"
 #include "storage_recovery_bridge.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "theme_preferences.hpp"
 #include "tray_controller.hpp"
 #include "visualization_presentation_bridge.hpp"
@@ -25,9 +26,57 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
+#include <QTimer>
+#include <atomic>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <utility>
+
+namespace {
+
+struct DesktopWatchdogState {
+  std::atomic<std::int64_t> last_heartbeat_ns{0};
+  std::atomic<bool> armed{false};
+
+  static std::int64_t now_ns() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  void pulse() noexcept { last_heartbeat_ns.store(now_ns(), std::memory_order_release); }
+
+  static bool snapshot(void* context, beatglass::telemetry::WatchdogObservation* out) noexcept {
+    auto* self = static_cast<DesktopWatchdogState*>(context);
+    if (!self || !out || !self->armed.load(std::memory_order_acquire)) return false;
+    const auto last = self->last_heartbeat_ns.load(std::memory_order_acquire);
+    const auto now = now_ns();
+    const std::uint64_t age_ns = now > last ? static_cast<std::uint64_t>(now - last) : 0;
+    out->blocked_threads = age_ns >= 2000000000ULL ? 1 : 0;
+    out->wait_ns = age_ns;
+    out->limited = false;
+    return true;
+  }
+};
+
+QtMessageHandler g_previous_qt_handler = nullptr;
+
+void beatglass_qt_message_handler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+  using beatglass::telemetry::LogSeverity;
+  if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg) {
+    const auto utf8 = message.toUtf8();
+    const LogSeverity sev = (type == QtWarningMsg) ? LogSeverity::warn
+                            : (type == QtCriticalMsg ? LogSeverity::error : LogSeverity::fatal);
+    beatglass::telemetry::log(sev, std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
+                              context.file, context.line, context.function);
+  }
+  if (g_previous_qt_handler) {
+    g_previous_qt_handler(type, context, message);
+  }
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   QStringList rawArgs;
@@ -46,6 +95,32 @@ int main(int argc, char** argv) {
               << beatglass::desktop::desktop_cli_usage(preProgram).toStdString();
     return 2;
   }
+
+  DesktopWatchdogState watchdog_state;
+  watchdog_state.pulse();
+
+  beatglass::telemetry::TelemetryConfig otel_config;
+  otel_config.service_name = "beatglass";
+  otel_config.command_name = "beatglass-desktop";
+  otel_config.argc = argc;
+  otel_config.argv = argv;
+  otel_config.watchdog_snapshot = &DesktopWatchdogState::snapshot;
+  otel_config.watchdog_context = &watchdog_state;
+  beatglass::telemetry::TelemetrySession otel_session(otel_config);
+  if (otel_session.is_active()) {
+    g_previous_qt_handler = qInstallMessageHandler(&beatglass_qt_message_handler);
+  }
+  struct QtHandlerGuard {
+    bool installed{false};
+    ~QtHandlerGuard() {
+      if (installed) {
+        qInstallMessageHandler(g_previous_qt_handler);
+        g_previous_qt_handler = nullptr;
+      }
+    }
+  } qt_handler_guard{otel_session.is_active()};
+
+  auto startup_span = beatglass::telemetry::SpanScope(beatglass::telemetry::OperationId::desktop_startup);
 
   QApplication app(argc, argv);
   QApplication::setApplicationName(QStringLiteral("Beatglass"));
@@ -149,7 +224,10 @@ int main(int argc, char** argv) {
   engine.rootContext()->setContextProperty("trayController", &trayController);
 
   engine.load(QUrl("qrc:/Main.qml"));
-  if (engine.rootObjects().isEmpty()) return 1;
+  if (engine.rootObjects().isEmpty()) {
+    startup_span.set_error("desktop.qml.load_failed", "Main.qml produced no root objects");
+    return 1;
+  }
 
   auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
   trayController.attach(mainWindow, &overlayController);
@@ -208,5 +286,15 @@ int main(int argc, char** argv) {
   }
 #endif
 
-  return app.exec();
+  startup_span.end();
+  QTimer watchdog_timer;
+  watchdog_timer.setInterval(250);
+  QObject::connect(&watchdog_timer, &QTimer::timeout, &app, [&watchdog_state] { watchdog_state.pulse(); });
+  watchdog_state.pulse();
+  watchdog_state.armed.store(true, std::memory_order_release);
+  watchdog_timer.start();
+  const int exit_code = app.exec();
+  watchdog_state.armed.store(false, std::memory_order_release);
+  watchdog_timer.stop();
+  return exit_code;
 }

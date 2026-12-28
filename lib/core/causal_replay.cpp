@@ -1,9 +1,11 @@
 #include "beatglass/core/causal_replay.hpp"
 #include "beatglass/core/channel_reduction.hpp"
 #include "beatglass/core/stream_continuity.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "beatglass/core/tempo_tracker.hpp"
 #include "beatglass/core/tracking_machine.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -18,11 +20,20 @@ struct CausalTempoReplay::Impl {
   std::uint64_t hop_first{}, silent_frames{};
   std::uint32_t rate{}; std::uint16_t channels{};
   CausalTempoState result;
-  bool failed{}, reset_next{}, processing{};
+  bool failed{}, reset_next{}, processing{}, awaiting_lock{};
+  std::chrono::steady_clock::time_point acquire_started{};
   void begin(const AudioBlock& block, StreamTransition transition) {
     if (transition == StreamTransition::acquire) {
       if (!lifecycle.start(block.epoch)) throw std::runtime_error("Could not start tracking");
-    } else if (!lifecycle.discontinuity(block.epoch)) throw std::runtime_error("Could not reacquire tracking");
+    } else {
+      if (!lifecycle.discontinuity(block.epoch)) throw std::runtime_error("Could not reacquire tracking");
+      telemetry::record_metric(telemetry::MetricId::capture_discontinuities, 1.0);
+      telemetry::SpanScope disc(telemetry::OperationId::capture_discontinuity);
+      disc.set_attribute("beatglass.capture.epoch", static_cast<std::int64_t>(block.epoch));
+      disc.set_attribute("beatglass.capture.discontinuity", true);
+    }
+    acquire_started = std::chrono::steady_clock::now();
+    awaiting_lock = true;
     rate = block.format.sample_rate; channels = block.format.channels;
     tracker = std::make_unique<TempoTracker>(rate);
     interleaved.assign(hop * channels, 0); mono.resize(hop);
@@ -47,9 +58,19 @@ struct CausalTempoReplay::Impl {
     const auto first = hop_first;
     hop_first += hop; result.analyzed_through = hop_first;
     const auto current = tracker->estimate();
+    const auto previous_state = lifecycle.state();
     if (current.bpm && lifecycle.state() != TrackingState::silent && !lifecycle.accept(lifecycle.token())) throw std::runtime_error("Could not accept tracking evidence");
     result.state = lifecycle.state(); result.beats = current.beats;
     result.bpm = result.state == TrackingState::tracking ? current.bpm : std::nullopt;
+    if (awaiting_lock && previous_state != TrackingState::tracking && result.state == TrackingState::tracking) {
+      awaiting_lock = false;
+      const double acq_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acquire_started).count();
+      telemetry::record_metric(telemetry::MetricId::tracking_acquisition_ms, acq_ms);
+      telemetry::SpanScope acq(telemetry::OperationId::tracking_reacquire);
+      acq.set_attribute("beatglass.tracking.acquisition_ms", acq_ms);
+      if (result.bpm) acq.set_attribute("beatglass.tempo.bpm", static_cast<double>(*result.bpm));
+      acq.set_attribute("beatglass.tracking.state", "tracking");
+    }
     if (observer) observer({result.epoch, first, rate, reset_next || reset || resumed, mono}, result.state);
     if (failed) throw std::logic_error("Replay observer reentered process");
     reset_next = false;

@@ -1,0 +1,263 @@
+version: 1
+id: beatglass-live-dj
+name: Beatglass Live DJ Capture, Continuity & Tracking
+description: Live audio capture ring-buffer health (consumer-observed), backend stream stability, discontinuities, and TrackingMachine tempo acquisition for $service.
+magic_variables:
+  - name: session_id
+    kind: string
+variables:
+  - name: service
+    kind: string
+    source: spans.service_name
+    default_value: beatglass
+  - name: window_minutes
+    kind: number
+    source: |
+      SELECT
+        60 AS value
+    default_value: "60"
+panels:
+  - title: Dropped capture frames (session total)
+    display_type: single_value
+    query: |-
+      SELECT
+        coalesce(arg_max(value, timestamp_ns), 0) AS value
+      FROM metrics
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.capture.dropped_frames'
+    settings:
+      unit: frames
+    layout:
+      h: 1
+      w: 4
+      x: 1
+      "y": 1
+    position: 0
+  - title: Capture discontinuities (window)
+    display_type: single_value
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        count(*) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.capture.discontinuity'
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+    settings:
+      unit: events
+    layout:
+      h: 1
+      w: 4
+      x: 5
+      "y": 1
+    position: 1
+  - title: Tempo acquisition p95 (ms)
+    display_type: single_value
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        round(
+          quantile_cont(
+            CAST(
+              json_extract(attributes, '$."beatglass.tracking.acquisition_ms"') AS DOUBLE
+            ),
+            0.95
+          ),
+          2
+        ) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.tracking.reacquire'
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+        AND json_extract(attributes, '$."beatglass.tracking.acquisition_ms"') IS NOT NULL
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 4
+      x: 9
+      "y": 1
+    position: 2
+  - title: AudioQueue depth over time
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (timestamp_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        max(value) AS value
+      FROM metrics
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.capture.queue_depth'
+        AND timestamp_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: blocks
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 2
+    position: 3
+  - title: Tempo acquisition latency trend (p95 ms)
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (start_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        quantile_cont(
+          CAST(
+            json_extract(attributes, '$."beatglass.tracking.acquisition_ms"') AS DOUBLE
+          ),
+          0.95
+        ) AS value
+      FROM spans
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.tracking.reacquire'
+        AND start_ns >= since_ns
+        AND json_extract(attributes, '$."beatglass.tracking.acquisition_ms"') IS NOT NULL
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 2
+    position: 4
+  - title: Capture errors and discontinuities by backend
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."beatglass.capture.backend"'),
+          'unknown'
+        ) AS label,
+        count(*) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN ('beatglass.capture.connect', 'beatglass.capture.discontinuity')
+        AND (name = 'beatglass.capture.discontinuity' OR status_code = 2)
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 10
+    settings:
+      unit: events
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 3
+    position: 5
+  - title: Recent capture discontinuity & reacquisition spans
+    display_type: span_list
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        trace_id,
+        span_id,
+        service_name,
+        name,
+        duration_ns,
+        status_code
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN (
+          'beatglass.capture.connect',
+          'beatglass.capture.discontinuity',
+          'beatglass.tracking.reacquire'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      ORDER BY
+        start_ns DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 3
+    position: 6

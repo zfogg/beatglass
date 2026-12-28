@@ -1,4 +1,5 @@
 #include "beatglass/core/music_replay.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "beatglass/capture/source_lifecycle.hpp"
 #include "state_label.hpp"
 #include <exception>
@@ -29,6 +30,17 @@ int main(int argc, char** argv) {
   if (argc == 2 && (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "-V")) { std::cout << "beatglass-music-cli " << BEATGLASS_VERSION << "\n"; return 0; }
 #endif
   if (argc != 2) { std::cerr << "Usage: beatglass-music-cli <audio-file>\n"; return 2; }
+  beatglass::telemetry::TelemetryConfig otel_config;
+  otel_config.service_name = "beatglass";
+  otel_config.service_version = BEATGLASS_VERSION;
+  otel_config.command_name = "beatglass-music-cli";
+#ifndef _WIN32
+  otel_config.argc = argc;
+  otel_config.argv = argv;
+#endif
+  beatglass::telemetry::TelemetrySession otel_session(otel_config);
+  beatglass::telemetry::SpanScope cli_span(beatglass::telemetry::OperationId::cli_run);
+  cli_span.set_attribute("beatglass.cli.replay", true);
   std::cout.imbue(std::locale::classic()); std::cout << std::setprecision(9);
   try {
     beatglass::SourceEpochAllocator epochs;
@@ -65,5 +77,9 @@ int main(int argc, char** argv) {
     std::cout << ",\"tonal_from\":"; if(result.tonal_from) std::cout << *result.tonal_from; else std::cout << "null";
     std::cout << ",\"tonal_through\":"; if(result.tonal_through) std::cout << *result.tonal_through; else std::cout << "null";
     std::cout << "}\n";
-  } catch(const std::exception& e) { std::cerr << "error: " << e.what() << '\n'; return 1; }
+  } catch(const std::exception& e) {
+    cli_span.set_error("cli.music_replay.failed", e.what());
+    beatglass::telemetry::log(beatglass::telemetry::LogSeverity::error, std::string("beatglass-music-cli failed: ") + e.what(), __FILE__, __LINE__, __func__);
+    std::cerr << "error: " << e.what() << '\n'; return 1;
+  }
 }

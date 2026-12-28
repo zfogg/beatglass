@@ -1,5 +1,6 @@
 #include "beatglass/capture/pipewire_source.hpp"
 #include "beatglass/capture/detail/pipewire_stream_owner.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include <cctype>
 #include <chrono>
 
@@ -62,13 +63,24 @@ void MonitorStream::stop() noexcept {
 bool MonitorStream::overflowed() const noexcept { return fifo_ && fifo_->exhausted(); }
 bool MonitorSession::start(std::string serial, std::uint64_t epoch, std::uint32_t sample_rate,
                            std::uint32_t channels) {
-  if (stream_ && !stream_->needs_restart()) return false;
-  if (!valid_serial(serial) || !epoch || !sample_rate || !channels) return false;
+  telemetry::SpanScope span(telemetry::OperationId::capture_connect);
+  span.set_attribute("beatglass.capture.backend", "pipewire");
+  span.set_attribute("beatglass.audio.sample_rate", static_cast<std::int64_t>(sample_rate));
+  span.set_attribute("beatglass.audio.channels", static_cast<std::int64_t>(channels));
+  if (stream_ && !stream_->needs_restart()) {
+    span.set_error("capture.already_active", "PipeWire monitor session already active");
+    return false;
+  }
+  if (!valid_serial(serial) || !epoch || !sample_rate || !channels) {
+    span.set_error("capture.invalid_config", "Invalid PipeWire monitor session parameters");
+    return false;
+  }
   auto next = std::make_unique<MonitorStream>(epoch, sample_rate, channels);
   serial_ = std::move(serial);
   stream_ = std::move(next);
   format_ = Format{sample_rate, channels};
   epoch_ = epoch;
+  span.set_attribute("beatglass.capture.epoch", static_cast<std::int64_t>(epoch));
   return true;
 }
 void MonitorSession::stop() noexcept { if (stream_) stream_->stop(); }
@@ -114,6 +126,20 @@ MonitorSession::Status MonitorSession::poll_status() noexcept {
   status.error_code = stream_->take_error();
   status.discontinuity = stream_->take_discontinuity();
   status.overflowed = stream_->overflowed();
+  if (status.discontinuity || status.overflowed || status.error_code != 0) {
+    telemetry::record_metric(telemetry::MetricId::capture_discontinuities, 1.0);
+    if (status.overflowed) {
+      telemetry::record_metric(telemetry::MetricId::capture_dropped_frames, 1.0);
+    }
+    telemetry::SpanScope span(telemetry::OperationId::capture_discontinuity);
+    span.set_attribute("beatglass.capture.backend", "pipewire");
+    span.set_attribute("beatglass.capture.overflowed", status.overflowed);
+    span.set_attribute("beatglass.capture.discontinuity", status.discontinuity);
+    span.set_attribute("beatglass.capture.error_code", static_cast<std::int64_t>(status.error_code));
+    if (status.error_code != 0) {
+      span.set_error("capture.pipewire.stream_error", "PipeWire stream reported error");
+    }
+  }
   return status;
 }
 namespace {

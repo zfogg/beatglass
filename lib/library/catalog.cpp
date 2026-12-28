@@ -1,4 +1,5 @@
 #include "beatglass/library/catalog.hpp"
+#include "beatglass/core/telemetry.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -35,8 +36,11 @@ bool supported_audio(const std::filesystem::path& path) { return !audio_format_f
 
 CatalogResult browse(const std::filesystem::path& folder, std::string search,
                      std::size_t max_entries, std::stop_token stop) {
+  telemetry::SpanScope span(telemetry::OperationId::library_catalog_scan);
+  span.set_attribute("beatglass.catalog.recursive", false);
+  span.set_attribute("beatglass.catalog.max_entries", static_cast<std::int64_t>(max_entries));
   CatalogResult result;
-  if (stop.stop_requested()) { result.cancelled = true; result.diagnostic = "catalog query cancelled"; return result; }
+  if (stop.stop_requested()) { result.cancelled = true; result.diagnostic = "catalog query cancelled"; span.set_outcome(telemetry::Outcome::cancelled); return result; }
   std::error_code error;
   if (!std::filesystem::is_directory(folder, error)) {
     result.status = error ? CatalogStatus::filesystem_error : CatalogStatus::invalid_root;
@@ -99,8 +103,11 @@ CatalogResult browse(const std::filesystem::path& folder, std::string search,
 
 CatalogResult browse_recursive(const std::filesystem::path& folder, std::string search,
                                std::size_t max_entries, std::stop_token stop) {
+  telemetry::SpanScope span(telemetry::OperationId::library_catalog_scan);
+  span.set_attribute("beatglass.catalog.recursive", true);
+  span.set_attribute("beatglass.catalog.max_entries", static_cast<std::int64_t>(max_entries));
   CatalogResult result;
-  if (stop.stop_requested()) { result.cancelled = true; result.diagnostic = "catalog query cancelled"; return result; }
+  if (stop.stop_requested()) { result.cancelled = true; result.diagnostic = "catalog query cancelled"; span.set_outcome(telemetry::Outcome::cancelled); return result; }
   std::error_code error;
   if (!std::filesystem::is_directory(folder, error)) {
     result.status = error ? CatalogStatus::filesystem_error : CatalogStatus::invalid_root;
@@ -153,6 +160,9 @@ CatalogResult browse_recursive(const std::filesystem::path& folder, std::string 
 
 CatalogScanResult scan_roots(const std::vector<std::filesystem::path>& roots,
                              CatalogScanOptions options, std::stop_token stop) {
+  telemetry::SpanScope span(telemetry::OperationId::library_catalog_scan);
+  span.set_attribute("beatglass.catalog.recursive", true);
+  span.set_attribute("beatglass.catalog.roots", static_cast<std::int64_t>(roots.size()));
   CatalogScanResult result;
   const auto query = folded(std::move(options.search));
   std::unordered_set<std::string> seen;
@@ -218,6 +228,7 @@ CatalogScanResult scan_roots(const std::vector<std::filesystem::path>& roots,
     result.roots.push_back(std::move(root_result)); ++progress.roots_completed; report();
   }
   std::sort(result.entries.begin(), result.entries.end(), [](const auto& a, const auto& b) { return a.path.generic_string() < b.path.generic_string(); });
+  span.set_attribute("beatglass.catalog.entries", static_cast<std::int64_t>(result.entries.size()));
   return result;
 }
 } // namespace beatglass::library

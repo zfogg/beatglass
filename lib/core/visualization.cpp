@@ -1,4 +1,5 @@
 #include "beatglass/core/visualization.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include <kfr/dft.hpp>
 #include <algorithm>
 #include <cmath>
@@ -15,11 +16,12 @@ void VisualizationProcessor::clear_partial() noexcept { epoch_ = next_frame_ = w
 void VisualizationProcessor::reset() noexcept { invalidate_(context_); clear_partial(); }
 std::optional<VisualizationFrame> VisualizationProcessor::process(std::uint64_t epoch, std::uint64_t first,
                                                                   std::uint32_t rate, std::span<const float> input, bool discontinuity) {
+  telemetry::SpanScope span(telemetry::OperationId::viz_render);
   if (!epoch || !rate || input.size() > max_input_frames || input.size() > std::numeric_limits<std::uint64_t>::max() - first ||
       std::any_of(input.begin(), input.end(), [](float x){ return !std::isfinite(x) || x < -1.0f || x > 1.0f; }))
-    { reset(); throw std::invalid_argument("invalid visualization PCM or timing"); }
+    { span.set_error("viz.invalid_pcm", "Invalid visualization PCM or timing"); reset(); throw std::invalid_argument("invalid visualization PCM or timing"); }
   if (epoch < high_epoch_ || (epoch == high_epoch_ && (first < high_next_ || rate != high_rate_))) {
-    reset(); throw std::invalid_argument("stale visualization PCM");
+    span.set_error("viz.stale_pcm", "Stale visualization PCM"); reset(); throw std::invalid_argument("stale visualization PCM");
   }
   if (epoch > high_epoch_) { high_epoch_ = epoch; high_next_ = first; high_rate_ = rate; }
   if (discontinuity || epoch_ != epoch || sample_rate_ != rate || next_frame_ != first) {
@@ -50,6 +52,15 @@ std::optional<VisualizationFrame> VisualizationProcessor::process(std::uint64_t 
     for (unsigned k = 0; k < frame.spectrum_size; ++k)
       frame.magnitude[k] = std::abs(fft_output[k]) * static_cast<float>((k == 0 || k == n/2) ? 1.0 : 2.0) / static_cast<float>(sum);
     result = frame; count_ = 0;
+  }
+  if (result.has_value()) {
+    const double elapsed_ms = span.elapsed_ms();
+    span.set_attribute("beatglass.viz.sample_rate", static_cast<std::int64_t>(rate));
+    span.set_attribute("beatglass.viz.window_size", static_cast<std::int64_t>(n));
+    if (elapsed_ms > 0.0) {
+      span.set_attribute("beatglass.viz.frame_ms", elapsed_ms);
+      telemetry::record_metric(telemetry::MetricId::viz_frame_duration_ms, elapsed_ms);
+    }
   }
   return result;
 }

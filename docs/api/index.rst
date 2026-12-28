@@ -17,6 +17,7 @@ one extremely long document.
    storage
    analysis
    library-jobs
+   telemetry
    desktop
    experimental
    cli

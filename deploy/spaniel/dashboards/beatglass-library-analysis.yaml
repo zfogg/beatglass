@@ -1,0 +1,323 @@
+version: 1
+id: beatglass-library-analysis
+name: Beatglass Library Queue, Cache & Offline DSP
+description: Library folder scanning, JobExecutor queue saturation, SQLite cache hit ratio, and offline decode/tempo/waveform throughput for $service.
+magic_variables:
+  - name: session_id
+    kind: string
+variables:
+  - name: service
+    kind: string
+    source: spans.service_name
+    default_value: beatglass
+  - name: window_minutes
+    kind: number
+    source: |
+      SELECT
+        60 AS value
+    default_value: "60"
+panels:
+  - title: SQLite cache hit ratio (%)
+    display_type: gauge
+    query: |-
+      WITH latest AS (
+        SELECT
+          name,
+          arg_max(value, timestamp_ns) AS value
+        FROM metrics
+        WHERE
+          service_name = $service
+          AND session_id = $session_id
+          AND name IN ('beatglass.library.cache.hits', 'beatglass.library.cache.misses')
+        GROUP BY
+          name
+      )
+      SELECT
+        100.0 * coalesce(
+          max(value) FILTER (WHERE name = 'beatglass.library.cache.hits'),
+          0
+        ) / nullif(
+          coalesce(
+            max(value) FILTER (WHERE name = 'beatglass.library.cache.hits'),
+            0
+          ) + coalesce(
+            max(value) FILTER (WHERE name = 'beatglass.library.cache.misses'),
+            0
+          ),
+          0
+        ) AS value
+      FROM latest
+    settings:
+      max: 100
+      min: 0
+      unit: '%'
+    layout:
+      h: 1
+      w: 4
+      x: 1
+      "y": 1
+    position: 0
+  - title: JobExecutor queue saturation (%)
+    display_type: gauge
+    query: |-
+      WITH latest AS (
+        SELECT
+          name,
+          arg_max(value, timestamp_ns) AS value
+        FROM metrics
+        WHERE
+          service_name = $service
+          AND session_id = $session_id
+          AND name IN (
+            'beatglass.library.queue_depth',
+            'beatglass.library.queue_capacity'
+          )
+        GROUP BY
+          name
+      )
+      SELECT
+        100.0 * coalesce(
+          max(value) FILTER (WHERE name = 'beatglass.library.queue_depth'),
+          0
+        ) / nullif(
+          max(value) FILTER (WHERE name = 'beatglass.library.queue_capacity'),
+          0
+        ) AS value
+      FROM latest
+    settings:
+      max: 100
+      min: 0
+      unit: '%'
+    layout:
+      h: 1
+      w: 4
+      x: 5
+      "y": 1
+    position: 1
+  - title: Analysis throughput (files/window)
+    display_type: single_value
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        count(*) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN ('beatglass.dsp.file_analyze', 'beatglass.library.analysis')
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+    settings:
+      unit: runs
+    layout:
+      h: 1
+      w: 4
+      x: 9
+      "y": 1
+    position: 2
+  - title: Offline DSP duration p95 (ms) over time
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (start_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM spans
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN (
+          'beatglass.dsp.file_analyze',
+          'beatglass.dsp.music_replay',
+          'beatglass.library.analysis'
+        )
+        AND start_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 2
+    position: 3
+  - title: Analysis outcomes breakdown
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."operation.outcome"'),
+          'unknown'
+        ) AS label,
+        count(*) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN (
+          'beatglass.library.analysis',
+          'beatglass.library.publish',
+          'beatglass.dsp.file_analyze'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 10
+    settings:
+      unit: runs
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 2
+    position: 4
+  - title: DSP latency by audio format (p95 ms)
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."beatglass.audio.format"'),
+          'unknown'
+        ) AS label,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 2) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN (
+          'beatglass.dsp.file_analyze',
+          'beatglass.dsp.file_read',
+          'beatglass.dsp.music_replay'
+        )
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 10
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 3
+    position: 5
+  - title: Pipeline stage calls & latency (ms)
+    display_type: table
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        name AS operation,
+        count(*) AS calls,
+        round(avg(duration_ns) / 1000000.0, 3) AS mean_ms,
+        round(quantile_cont(duration_ns, 0.95) / 1000000.0, 3) AS p95_ms,
+        round(max(duration_ns) / 1000000.0, 3) AS max_ms,
+        count(*) FILTER (WHERE status_code = 2) AS errors
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (name LIKE 'beatglass.library.%' OR name LIKE 'beatglass.dsp.%')
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        name
+      ORDER BY
+        p95_ms DESC
+    settings: {}
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 3
+    position: 6
+  - title: Slowest library & DSP spans
+    display_type: span_list
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        trace_id,
+        span_id,
+        service_name,
+        name,
+        duration_ns,
+        status_code
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND (name LIKE 'beatglass.library.%' OR name LIKE 'beatglass.dsp.%')
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      ORDER BY
+        duration_ns DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      h: 1
+      w: 12
+      x: 1
+      "y": 4
+    position: 7

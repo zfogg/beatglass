@@ -1,15 +1,22 @@
 #include "beatglass/library/storage_owner.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include <stdexcept>
 namespace beatglass::library {
 bool StorageOwner::open(const StorageConfig& config, std::string* diagnostic) {
+  telemetry::SpanScope span(telemetry::OperationId::library_storage_open);
   close();
   if (diagnostic) diagnostic->clear();
-  if (!valid_storage_config(config, diagnostic)) return false;
+  if (!valid_storage_config(config, diagnostic)) {
+    span.set_error("storage.config.invalid", diagnostic ? *diagnostic : "Invalid storage configuration");
+    return false;
+  }
   try { cache_ = std::make_unique<library_detail::SqliteCache>(config.database_path.string()); return true; }
   catch (const std::exception& e) {
     // A failed reopen must never leave a partially constructed cache usable.
     cache_.reset();
     if (diagnostic) *diagnostic = e.what();
+    span.set_error("storage.open.failed", e.what());
+    telemetry::log(telemetry::LogSeverity::error, std::string("Storage open failed: ") + e.what(), __FILE__, __LINE__, __func__);
     return false;
   }
 }

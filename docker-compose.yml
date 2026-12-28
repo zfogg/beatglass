@@ -5,7 +5,15 @@ services:
       wud.trigger.docker.automated.enabled: "true"
       wud.watch.digest: "true"
     image: ${SPANIEL_IMAGE:-ghcr.io/zfogg/spaniel:latest}
-    command: ["--db-path", "/data/spaniel.duckdb", "--no-browser", "--mcp-allow-writes"]
+    command:
+      - "--db-path"
+      - "/data/spaniel.duckdb"
+      - "--no-browser"
+      - "--mcp-allow-writes"
+      - "--dashboards-dir"
+      - "/etc/spaniel/dashboards"
+      - "--alerts-dir"
+      - "/etc/spaniel/alerts"
     environment:
       SPANIEL_BIND_ADDRESS_V4: ${SPANIEL_CONTAINER_BIND_ADDRESS_V4:-0.0.0.0}
       SPANIEL_BIND_ADDRESS_V6: ${SPANIEL_CONTAINER_BIND_ADDRESS_V6:-::}
@@ -17,6 +25,7 @@ services:
     volumes:
       - beatglass-spaniel-data:/data
       - ./deploy/spaniel/dashboards:/etc/spaniel/dashboards:ro
+      - ./deploy/spaniel/alerts:/etc/spaniel/alerts:ro
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/api/health"]
       interval: 30s

@@ -1,0 +1,206 @@
+version: 1
+id: beatglass-ui-playback-viz
+name: Beatglass Desktop UI, Visualization & Playback
+description: KFR FFT & waveform rendering frame budget (16.6ms @ 60Hz), overlay updates, playback seek/epoch handling, and correlated Qt warning/error logs for $service.
+magic_variables:
+  - name: session_id
+    kind: string
+variables:
+  - name: service
+    kind: string
+    source: spans.service_name
+    default_value: beatglass
+  - name: window_minutes
+    kind: number
+    source: |
+      SELECT
+        60 AS value
+    default_value: "60"
+panels:
+  - title: Visualization frame p95 (ms)
+    display_type: single_value
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 3) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN ('beatglass.viz.render', 'beatglass.overlay.update')
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 4
+      x: 1
+      "y": 1
+    position: 0
+  - title: Playback underruns / rejected epochs
+    display_type: single_value
+    query: |-
+      SELECT
+        coalesce(arg_max(value, timestamp_ns), 0) AS value
+      FROM metrics
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.playback.underruns'
+    settings:
+      unit: events
+    layout:
+      h: 1
+      w: 4
+      x: 5
+      "y": 1
+    position: 1
+  - title: Warning & error logs (window)
+    display_type: single_value
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        count(*) AS value
+      FROM logs
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND severity >= 13
+        AND timestamp_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+    settings:
+      unit: logs
+    layout:
+      h: 1
+      w: 4
+      x: 9
+      "y": 1
+    position: 2
+  - title: Visualization & overlay frame time p95 (ms)
+    display_type: time_series
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns,
+          (
+            (
+              greatest(1, least(CAST($window_minutes AS BIGINT), 180)) + 23
+            ) // 24
+          ) * 60000000000 AS bucket_ns
+      )
+      SELECT
+        (start_ns // bucket_ns) * bucket_ns AS timestamp_ns,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM spans
+      CROSS JOIN scope
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name IN ('beatglass.viz.render', 'beatglass.overlay.update')
+        AND start_ns >= since_ns
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 128
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 1
+      "y": 2
+    position: 3
+  - title: Playback commands by action (p95 ms)
+    display_type: bar
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        coalesce(
+          json_extract_string(attributes, '$."beatglass.playback.action"'),
+          'unknown'
+        ) AS label,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 3) AS value
+      FROM spans
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND name = 'beatglass.playback.command'
+        AND start_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 10
+    settings:
+      unit: ms
+    layout:
+      h: 1
+      w: 6
+      x: 7
+      "y": 2
+    position: 4
+  - title: Recent warning & error logs (correlated)
+    display_type: log_list
+    query: |-
+      WITH scope AS (
+        SELECT
+          CAST(
+            epoch(CAST(current_timestamp AS TIMESTAMP)) * 1000000000 AS BIGINT
+          ) - greatest(1, least(CAST($window_minutes AS BIGINT), 180)) * 60000000000 AS since_ns
+      )
+      SELECT
+        timestamp_ns,
+        severity,
+        service_name,
+        body,
+        trace_id,
+        span_id
+      FROM logs
+      WHERE
+        service_name = $service
+        AND session_id = $session_id
+        AND severity >= 13
+        AND timestamp_ns >= (
+          SELECT
+            since_ns
+          FROM scope
+        )
+      ORDER BY
+        timestamp_ns DESC
+      LIMIT 50
+    settings: {}
+    layout:
+      h: 1
+      w: 12
+      x: 1
+      "y": 3
+    position: 5

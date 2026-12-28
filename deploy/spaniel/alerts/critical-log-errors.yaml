@@ -1,0 +1,27 @@
+version: 1
+id: beatglass-critical-log-errors
+name: Beatglass critical or storage-corruption log errors
+query: |-
+    SELECT
+      body AS message
+    FROM logs
+    WHERE
+      session_id = $session_id
+      AND service_name LIKE 'beatglass%'
+      AND severity >= 17
+      AND timestamp_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+    kind: log_match
+    operator: '>'
+    threshold: 0
+    pattern: (?i)(failed|corrupt|deadlock|fatal|unsupported database schema)
+pending_for: 0s
+cooldown: 2m0s
+repeat_interval: 0s
+severity: critical
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Inspect correlated logs and trace waterfalls in Spaniel (beatglass-ui-playback-viz).
+    summary: Correlated ERROR/FATAL Beatglass log matched failure pattern

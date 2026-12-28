@@ -1,0 +1,36 @@
+version: 1
+id: beatglass-audio-dropouts
+name: Beatglass audio capture dropouts
+query: |-
+    WITH recent AS (
+      SELECT
+        min(value) AS first_val,
+        max(value) AS last_val
+      FROM metrics
+      WHERE
+        session_id = $session_id
+        AND service_name LIKE 'beatglass%'
+        AND name = 'beatglass.capture.dropped_frames'
+        AND timestamp_ns > epoch_ns(current_timestamp) - 60000000000
+    )
+    SELECT
+      CASE
+        WHEN last_val IS NULL THEN NULL
+        WHEN last_val > first_val THEN last_val - first_val
+        ELSE last_val
+      END AS value
+    FROM recent
+condition:
+    kind: threshold
+    operator: '>'
+    threshold: 0
+pending_for: 15s
+cooldown: 2m0s
+repeat_interval: 0s
+severity: critical
+enabled: true
+browser_enabled: true
+pushover_enabled: true
+annotations:
+    description: Consumer-observed AudioQueue or PipeWire/CoreAudio FIFO dropped frames > 0. Inspect beatglass-live-dj dashboard and recent capture discontinuity spans.
+    summary: Live audio capture dropped frames in the last minute

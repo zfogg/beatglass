@@ -1,4 +1,5 @@
 #include "beatglass/core/file_analysis.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "state_label.hpp"
 #include "beatglass/capture/source_selection.hpp"
 #include <exception>
@@ -92,6 +93,19 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (path.empty()) { usage(); return 2; }
+  beatglass::telemetry::TelemetryConfig otel_config;
+  otel_config.service_name = "beatglass";
+  otel_config.service_version = BEATGLASS_VERSION;
+  otel_config.command_name = "beatglass-cli";
+#ifndef _WIN32
+  otel_config.argc = argc;
+  otel_config.argv = argv;
+#endif
+  beatglass::telemetry::TelemetrySession otel_session(otel_config);
+  beatglass::telemetry::SpanScope cli_span(beatglass::telemetry::OperationId::cli_run);
+  cli_span.set_attribute("beatglass.cli.replay", replay);
+  cli_span.set_attribute("beatglass.cli.json", json);
+  cli_span.set_attribute("beatglass.capture.source_mode", source_mode);
   try {
     const auto r = replay ? beatglass::replay_file(path, [json, &low_color, &mid_color, &high_color, &source_mode](std::uint64_t frame, const beatglass::TempoResult& state) {
       if (json) { json_result("replay", state, low_color, mid_color, high_color, source_mode, frame); return; }
@@ -105,10 +119,18 @@ int main(int argc, char** argv) {
       std::cout << "{\"type\":\"beat\",\"schema_version\":1,\"epoch\":" << beat.epoch
                 << ",\"frame\":" << beat.frame << ",\"observed_through\":" << beat.observed_through << "}\n";
     }) : beatglass::analyze_file(path);
+    cli_span.set_attribute("beatglass.audio.format", r.metadata.format);
+    cli_span.set_attribute("beatglass.tempo.beats", static_cast<std::int64_t>(r.beats));
+    if (r.bpm) cli_span.set_attribute("beatglass.tempo.bpm", static_cast<double>(*r.bpm));
+    cli_span.set_attribute("beatglass.tracking.state", beatglass::cli::state_label(r.state));
     if (json) { json_result("result", r, low_color, mid_color, high_color, source_mode); return 0; }
     std::cout << "format: " << r.metadata.format << "\nsample rate: " << r.metadata.sample_rate << "\nchannels: " << r.metadata.channels << "\nframes: " << r.metadata.frames << "\nduration seconds: " << (r.metadata.sample_rate ? static_cast<double>(r.metadata.frames) / r.metadata.sample_rate : 0.0) << "\nbeats: " << r.beats << "\ntempo: ";
     if (r.bpm) std::cout << *r.bpm << " BPM\n"; else std::cout << "unknown\n";
     print_colors(low_color, mid_color, high_color, false); std::cout << "capture source: " << source_mode << "\n";
-  } catch (const std::exception& e) { std::cerr << "error: " << e.what() << "\n"; return 1; }
+  } catch (const std::exception& e) {
+    cli_span.set_error("cli.run.failed", e.what());
+    beatglass::telemetry::log(beatglass::telemetry::LogSeverity::error, std::string("beatglass-cli failed: ") + e.what(), __FILE__, __LINE__, __func__);
+    std::cerr << "error: " << e.what() << "\n"; return 1;
+  }
   return 0;
 }
