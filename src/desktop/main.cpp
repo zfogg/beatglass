@@ -171,14 +171,15 @@ int main(int argc, char** argv) {
   CaptureMonitorBridge captureMonitor;
   LibraryPreferences libraryPreferences;
   LivePresentation livePresentation;
-  VisualizationPresentationBridge visualization;
+  VisualizationPresentationBridge liveVisualization;
+  VisualizationPresentationBridge trackVisualization;
   ThemePreferences themePreferences;
   LibraryCatalogBridge libraryCatalog;
   PlaybackSessionBridge playbackSession;
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
   beatglass::library_detail::JobExecutor analysisExecutor(2);
   AnalysisJobBridge analysisJob(analysisExecutor);
-  analysisJob.setPresentationTargets(&analysis, &visualization);
+  analysisJob.setPresentationTargets(&analysis, &trackVisualization);
   const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   const QString cachePath = !cli.database_path.isEmpty()
       ? cli.database_path + QStringLiteral(".tracks.sqlite")
@@ -212,11 +213,14 @@ int main(int argc, char** argv) {
                    &livePresentation, &LivePresentation::apply);
   std::uint64_t liveVisRevision = 0;
   QObject::connect(&djBridge, &beatglass::desktop::DjBridge::visualizationCleared,
-                   &visualization, [&visualization] { visualization.clear(); });
+                   &liveVisualization, [&liveVisualization, &liveVisRevision] {
+                     liveVisualization.clear();
+                     liveVisRevision = 0;
+                   });
   QObject::connect(&djBridge, &beatglass::desktop::DjBridge::visualizationUpdate,
-                   &visualization, [&visualization, &liveVisRevision](const beatglass::VisualizationFrame& frame) {
+                   &liveVisualization, [&liveVisualization, &liveVisRevision](const beatglass::VisualizationFrame& frame) {
                      ++liveVisRevision;
-                     visualization.apply(visualization.generation(), liveVisRevision, frame);
+                     liveVisualization.apply(liveVisualization.generation(), liveVisRevision, frame);
                    });
   QObject::connect(&djBridge, &beatglass::desktop::DjBridge::stateChanged,
                    &captureMonitor, [&captureMonitor, &djBridge] {
@@ -235,7 +239,9 @@ int main(int argc, char** argv) {
   engine.rootContext()->setContextProperty("analysisJob", &analysisJob);
 #endif
   engine.rootContext()->setContextProperty("themePreferences", &themePreferences);
-  engine.rootContext()->setContextProperty("visualizationPresentation", &visualization);
+  engine.rootContext()->setContextProperty("visualizationPresentation", &liveVisualization);
+  engine.rootContext()->setContextProperty("liveVisualizationPresentation", &liveVisualization);
+  engine.rootContext()->setContextProperty("trackVisualizationPresentation", &trackVisualization);
   engine.rootContext()->setContextProperty("libraryCatalog", &libraryCatalog);
   engine.rootContext()->setContextProperty("libraryPreferences", &libraryPreferences);
   engine.rootContext()->setContextProperty("playbackSession", &playbackSession);

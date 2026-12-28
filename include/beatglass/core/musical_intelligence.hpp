@@ -88,7 +88,8 @@ struct TempoPhaseEstimate {
 class MusicalIntelligenceEngine {
 public:
   /** Construct an engine for the given sample rate.
-   * @param sample_rate Frames per second in [12000, 192000].
+   * @param sample_rate Frames per second in [8000, 192000] (tonal key/chord analysis requires >= 12000 Hz;
+   *        rates in [8000, 12000) preserve onset-based tempo/beat tracking with honest unknown tonal state).
    * @param offline_mode Retain full-track beat frames and tonal frames for Viterbi chord segmentation.
    * @throws std::invalid_argument if sample_rate is unsupported.
    */

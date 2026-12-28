@@ -1,6 +1,7 @@
 #include "beatglass/library/file_analysis_operation.hpp"
 #include "beatglass/capture/file_reader.hpp"
 #include "beatglass/core/channel_reduction.hpp"
+#include "beatglass/core/file_analysis.hpp"
 #include "beatglass/core/musical_intelligence.hpp"
 #include "beatglass/core/track_analysis_codec.hpp"
 #include "beatglass/core/visualization.hpp"
@@ -11,9 +12,6 @@
 #include <vector>
 
 namespace beatglass::library {
-bool file_decoder_snapshot_compatible(const std::string& snapshot) noexcept {
-  return snapshot == kFileDecoderSnapshot;
-}
 AnalysisOperation make_file_decode_operation(std::filesystem::path path, AnalysisIdentity identity, std::string decoder_snapshot) {
   AnalysisOperation op;
   op.source.path = path;
@@ -33,7 +31,7 @@ AnalysisOperation make_file_decode_operation(std::filesystem::path path, Analysi
     std::array<float, 4096> buffer{};
     std::vector<float> mono;
     std::unique_ptr<MusicalIntelligenceEngine> engine;
-    if (meta.sample_rate >= 12000 && meta.sample_rate <= 192000) {
+    if (meta.sample_rate >= 8000 && meta.sample_rate <= 192000) {
       engine = std::make_unique<MusicalIntelligenceEngine>(meta.sample_rate, true);
     }
 
@@ -98,6 +96,33 @@ AnalysisOperation make_file_decode_operation(std::filesystem::path path, Analysi
       const auto track = engine->finalize_track(meta.format, meta.channels, frames,
                                                 std::move(buckets), std::move(best_spectrum));
       return serialize_track_analysis_json(track);
+    }
+    if (meta.sample_rate > 0 && frames > 0) {
+      try {
+        TrackAnalysisResult fallback;
+        fallback.format = meta.format;
+        fallback.sample_rate = meta.sample_rate;
+        fallback.channels = meta.channels;
+        fallback.total_frames = frames;
+        fallback.duration_seconds = static_cast<double>(frames) / static_cast<double>(meta.sample_rate);
+        fallback.waveform = std::move(buckets);
+        fallback.spectrum = std::move(best_spectrum);
+        fallback.track_key.uncertainty = UncertaintyLevel::unknown;
+        std::vector<std::uint64_t> beats;
+        const auto tempo = replay_file(
+            path, {},
+            [&beats](const ReplayBeat& b) {
+              if (beats.size() < 65536) beats.push_back(b.frame);
+            },
+            stop);
+        if (tempo.bpm && std::isfinite(*tempo.bpm) && *tempo.bpm > 0.0f) {
+          fallback.bpm = *tempo.bpm;
+          fallback.tempo_uncertainty =
+              beats.size() >= 8 ? UncertaintyLevel::confident : UncertaintyLevel::provisional;
+          fallback.beat_frames = std::move(beats);
+          return serialize_track_analysis_json(fallback);
+        }
+      } catch (...) {}
     }
     std::ostringstream out;
     out << "decoded_frames=" << frames;

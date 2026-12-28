@@ -67,8 +67,8 @@ struct MusicalIntelligenceEngine::Impl {
   std::uint64_t beat_count{0};
   std::vector<Beat> beats;
 
-  // Tonal engine (shared KFR HPCP + Key + Chord + Viterbi).
-  TonalEngine tonal;
+  // Tonal engine (shared KFR HPCP + Key + Chord + Viterbi; omitted below 12 kHz).
+  std::unique_ptr<TonalEngine> tonal;
 
   // Continuity & activity tracking.
   std::uint64_t epoch{0};
@@ -81,8 +81,8 @@ struct MusicalIntelligenceEngine::Impl {
   Impl(std::uint32_t sample_rate, bool offline_mode)
       : rate(sample_rate),
         offline(offline_mode),
-        onset_win(sample_rate >= 64000 ? 2048 : 1024),
-        onset_hop(sample_rate >= 64000 ? 1024 : 512),
+        onset_win(sample_rate >= 64000 ? 2048 : (sample_rate < 12000 ? 256 : 1024)),
+        onset_hop(sample_rate >= 64000 ? 1024 : (sample_rate < 12000 ? 128 : 512)),
         onset_plan(onset_win, kfr::dft_pack_format::CCs),
         onset_hann(onset_win),
         onset_in(onset_win),
@@ -90,7 +90,7 @@ struct MusicalIntelligenceEngine::Impl {
         onset_scratch(onset_plan.temp_size),
         prev_log_mag(onset_win / 2 + 1, 0.0f),
         onset_ring(onset_win, 0.0f),
-        tonal(sample_rate, offline_mode) {
+        tonal(sample_rate >= 12000 ? std::make_unique<TonalEngine>(sample_rate, offline_mode) : nullptr) {
     for (std::size_t i = 0; i < onset_win; ++i) {
       onset_hann[i] = static_cast<float>(
           0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) /
@@ -116,7 +116,7 @@ struct MusicalIntelligenceEngine::Impl {
     silent_frames = 0;
     signal_level = 0.0f;
     state = TrackingState::stopped;
-    tonal.reset();
+    if (tonal) tonal->reset();
   }
 
   // Evaluate tempo via normalized weighted autocorrelation + harmonic/sub-harmonic comb scoring.
@@ -472,7 +472,7 @@ struct MusicalIntelligenceEngine::Impl {
       evaluate_tempo_from_window(onset_history, !offline);
     }
 
-    const auto tonal_snap = tonal.snapshot();
+    const auto tonal_snap = tonal ? tonal->snapshot() : TonalSnapshot{};
     const bool have_tempo = raw_bpm.has_value();
     const bool have_harmony = tonal_snap.rolling_key.key.has_value() || tonal_snap.current_chord.has_value();
     if (have_tempo || have_harmony) {
@@ -482,8 +482,8 @@ struct MusicalIntelligenceEngine::Impl {
 };
 
 MusicalIntelligenceEngine::MusicalIntelligenceEngine(std::uint32_t sample_rate, bool offline_mode) {
-  if (sample_rate < 12000 || sample_rate > 192000) {
-    throw std::invalid_argument("MusicalIntelligenceEngine sample rate must be in [12000, 192000] Hz");
+  if (sample_rate < 8000 || sample_rate > 192000) {
+    throw std::invalid_argument("MusicalIntelligenceEngine sample rate must be in [8000, 192000] Hz");
   }
   impl_ = std::make_unique<Impl>(sample_rate, offline_mode);
 }
@@ -517,8 +517,10 @@ void MusicalIntelligenceEngine::process(std::span<const float> mono_samples, std
   s.started = true;
   s.epoch = epoch;
 
-  // Feed tonal engine on the exact same mono stream.
-  s.tonal.process(mono_samples, epoch, first_frame, reset_needed || discontinuity);
+  // Feed tonal engine when sample rate supports musical HPCP resolution (>= 12 kHz).
+  if (s.tonal) {
+    s.tonal->process(mono_samples, epoch, first_frame, reset_needed || discontinuity);
+  }
 
   // Feed onset-flux & beat-phase engine.
   for (std::size_t i = 0; i < mono_samples.size(); ++i) {
@@ -563,7 +565,7 @@ TempoPhaseEstimate MusicalIntelligenceEngine::tempo_estimate() const {
 }
 
 TonalSnapshot MusicalIntelligenceEngine::tonal_snapshot() const {
-  return impl_->tonal.snapshot();
+  return impl_->tonal ? impl_->tonal->snapshot() : TonalSnapshot{};
 }
 
 float MusicalIntelligenceEngine::signal_level() const noexcept {
@@ -577,12 +579,12 @@ TrackingState MusicalIntelligenceEngine::tracking_state() const noexcept {
 Snapshot MusicalIntelligenceEngine::snapshot(std::int64_t publication_monotonic_ns,
                                              const std::string& configuration_id) const {
   const auto& s = *impl_;
-  const auto tonal = s.tonal.snapshot();
+  const auto tonal = s.tonal ? s.tonal->snapshot() : TonalSnapshot{};
   Snapshot out;
   out.state = s.state;
   out.observed_through = EventTime{s.epoch, s.next_frame};
   out.publication_monotonic_ns = publication_monotonic_ns;
-  out.analysis_delay_frames = s.tonal.hop_size();
+  out.analysis_delay_frames = s.tonal ? s.tonal->hop_size() : s.onset_hop;
   out.sample_rate = s.rate;
   out.estimator_version = "beatglass-musical-intelligence-v2";
   out.configuration_id = configuration_id;
@@ -654,8 +656,13 @@ TrackAnalysisResult MusicalIntelligenceEngine::finalize_track(
     res.tempo_uncertainty = s.tempo_uncertainty;
   }
 
-  res.track_key = s.tonal.finalize_track_key();
-  res.tuning_offset_semitones = s.tonal.snapshot().tuning_offset_semitones;
+  if (s.tonal) {
+    res.track_key = s.tonal->finalize_track_key();
+    res.tuning_offset_semitones = s.tonal->snapshot().tuning_offset_semitones;
+  } else {
+    res.track_key.uncertainty = UncertaintyLevel::unknown;
+    res.tuning_offset_semitones = 0.0f;
+  }
 
   // Build consistent beat grid across the track when BPM is known.
   if (res.bpm && *res.bpm > 0.0f && total_frames > 0 && s.rate > 0) {
@@ -683,7 +690,9 @@ TrackAnalysisResult MusicalIntelligenceEngine::finalize_track(
     for (const auto& b : s.beats) res.beat_frames.push_back(b.time.frame);
   }
 
-  res.chords = s.offline ? s.tonal.finalize_track_chords() : s.tonal.snapshot().recent_chords;
+  if (s.tonal) {
+    res.chords = s.offline ? s.tonal->finalize_track_chords() : s.tonal->snapshot().recent_chords;
+  }
   res.waveform = std::move(waveform);
   res.spectrum = std::move(spectrum);
   return res;

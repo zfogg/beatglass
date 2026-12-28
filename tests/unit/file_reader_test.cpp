@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include "beatglass/capture/file_reader.hpp"
+#include "beatglass/core/file_analysis.hpp"
+#include <catch2/catch_approx.hpp>
 #include "beatglass/core/stream_continuity.hpp"
 #include <array>
 #include <chrono>
@@ -311,4 +313,59 @@ TEST_CASE("path reader reports source metadata changes") {
  WaveFixture fixture; FileReader reader(fixture.path, 11); CHECK_FALSE(reader.source_changed());
  { std::ofstream out(fixture.path, std::ios::binary | std::ios::app); out << 'x'; }
  CHECK(reader.source_changed());
+}
+
+TEST_CASE("analyze_music_file preserves supported tempo on 8 kHz input while keeping tonal key unknown") {
+  constexpr std::uint32_t kRate = 8000;
+  constexpr double kSeconds = 8.0;
+  const std::size_t n = static_cast<std::size_t>(kRate * kSeconds);
+  const std::size_t beat_frames = kRate / 2; // 120 BPM = 2 beats/sec
+  std::vector<std::int16_t> pcm(n, 0);
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t phase = i % beat_frames;
+    double val = 0.0;
+    if (phase < 320) {
+      const double t = static_cast<double>(phase) / static_cast<double>(kRate);
+      val = 0.85 * std::exp(-24.0 * t) * std::sin(2.0 * 3.14159265358979323846 * 140.0 * t);
+    }
+    pcm[i] = static_cast<std::int16_t>(std::clamp(val, -0.95, 0.95) * 32767.0);
+  }
+
+  const auto tmp_path = std::filesystem::temp_directory_path() / "beatglass_low_sr_8khz_test.wav";
+  {
+    std::ofstream out(tmp_path, std::ios::binary);
+    REQUIRE(out.good());
+    const std::uint32_t data_bytes = static_cast<std::uint32_t>(pcm.size() * sizeof(std::int16_t));
+    const std::uint32_t riff_size = 36 + data_bytes;
+    const std::uint32_t fmt_size = 16;
+    const std::uint16_t audio_fmt = 1;
+    const std::uint16_t channels = 1;
+    const std::uint32_t byte_rate = kRate * channels * 2;
+    const std::uint16_t block_align = channels * 2;
+    const std::uint16_t bits = 16;
+    out.write("RIFF", 4);
+    out.write(reinterpret_cast<const char*>(&riff_size), 4);
+    out.write("WAVEfmt ", 8);
+    out.write(reinterpret_cast<const char*>(&fmt_size), 4);
+    out.write(reinterpret_cast<const char*>(&audio_fmt), 2);
+    out.write(reinterpret_cast<const char*>(&channels), 2);
+    out.write(reinterpret_cast<const char*>(&kRate), 4);
+    out.write(reinterpret_cast<const char*>(&byte_rate), 4);
+    out.write(reinterpret_cast<const char*>(&block_align), 2);
+    out.write(reinterpret_cast<const char*>(&bits), 2);
+    out.write("data", 4);
+    out.write(reinterpret_cast<const char*>(&data_bytes), 4);
+    out.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(data_bytes));
+  }
+
+  const auto res = beatglass::analyze_music_file(tmp_path);
+  std::error_code ec;
+  std::filesystem::remove(tmp_path, ec);
+
+  CHECK(res.sample_rate == kRate);
+  REQUIRE(res.bpm.has_value());
+  CHECK(*res.bpm == Catch::Approx(120.0f).margin(4.0f));
+  CHECK_FALSE(res.track_key.key.has_value());
+  CHECK(res.track_key.uncertainty == beatglass::UncertaintyLevel::unknown);
+  CHECK(res.chords.empty());
 }

@@ -10,6 +10,7 @@
 
 class AnalysisPresentation;
 class VisualizationPresentationBridge;
+namespace beatglass { struct TrackAnalysisResult; }
 
 /** GUI-thread bridge for source-attributed analysis jobs with fast SQLite track-result caching.
  * Operations are retained for explicit retry; cancellation is cooperative.
@@ -144,14 +145,18 @@ private slots:
 
 private:
   struct TrackCacheStore;
+  struct SubmittedRequest;
   void setStatus();
-  void publishPayloadToPresentation(const QString& path, const QString& rawPayload, bool persistToCache);
+  void handleCompletedRequest(const SubmittedRequest& req, const QString& rawPayload,
+                              const QString& displayedText, bool fileUnchanged);
+  void publishTrackToPresentation(const beatglass::TrackAnalysisResult& track);
 
   beatglass::library::AnalysisRunner runner_;
   std::unique_ptr<TrackCacheStore> cache_store_;
   QPointer<AnalysisPresentation> analysis_presentation_;
   QPointer<VisualizationPresentationBridge> visualization_bridge_;
   std::uint64_t vis_revision_{0};
+  std::uint64_t active_generation_{0};
   std::shared_ptr<beatglass::library::RetryableAnalysis> retryable_;
   std::vector<std::shared_ptr<beatglass::library::RetryableAnalysis>> batch_;
   int batchAccepted_{};

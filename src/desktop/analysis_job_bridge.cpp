@@ -136,11 +136,19 @@ struct AnalysisJobBridge::TrackCacheStore {
     return true;
   }
 
-  void put(const QString& path, const beatglass::TrackAnalysisResult& track, const QString& payload) {
-    const auto st = statFile(path);
-    if (!st.exists) return;
+  bool put(const QString& path, const FileStat& expected_stat,
+           const beatglass::TrackAnalysisResult& track, const QString& payload) {
+    if (path.isEmpty() || payload.isEmpty()) return false;
+    if (!expected_stat.exists) return false;
+    // Re-verify the file has not changed between pre-decode stat and cache commit.
+    const auto post_stat = statFile(path);
+    if (!post_stat.exists ||
+        post_stat.size_bytes != expected_stat.size_bytes ||
+        post_stat.modified_ms != expected_stat.modified_ms) {
+      return false;
+    }
     std::lock_guard<std::mutex> lock(mutex);
-    if (!db) return;
+    if (!db) return false;
     const char* sql =
         "INSERT INTO track_cache(path,size_bytes,modified_ms,engine_version,config_id,"
         "bpm,key_label,short_key,camelot,uncertainty,duration_seconds,format,payload) "
@@ -152,7 +160,7 @@ struct AnalysisJobBridge::TrackCacheStore {
         "camelot=excluded.camelot,uncertainty=excluded.uncertainty,"
         "duration_seconds=excluded.duration_seconds,format=excluded.format,payload=excluded.payload;";
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     const QByteArray p_utf8 = path.toUtf8();
     const QByteArray payload_utf8 = payload.toUtf8();
     const std::string key_label = track.track_key.key ? track.track_key.key->label : std::string{};
@@ -160,8 +168,8 @@ struct AnalysisJobBridge::TrackCacheStore {
     const std::string camelot = track.track_key.key ? track.track_key.key->camelot : std::string{};
     const std::string unc = beatglass::uncertainty_label(track.track_key.uncertainty);
     sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, st.size_bytes);
-    sqlite3_bind_int64(stmt, 3, st.modified_ms);
+    sqlite3_bind_int64(stmt, 2, expected_stat.size_bytes);
+    sqlite3_bind_int64(stmt, 3, expected_stat.modified_ms);
     sqlite3_bind_text(stmt, 4, track.engine_version.c_str(), static_cast<int>(track.engine_version.size()), SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 5, track.configuration_id.c_str(), static_cast<int>(track.configuration_id.size()), SQLITE_TRANSIENT);
     if (track.bpm && std::isfinite(*track.bpm)) sqlite3_bind_double(stmt, 6, *track.bpm);
@@ -173,8 +181,9 @@ struct AnalysisJobBridge::TrackCacheStore {
     sqlite3_bind_double(stmt, 11, track.duration_seconds);
     sqlite3_bind_text(stmt, 12, track.format.c_str(), static_cast<int>(track.format.size()), SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 13, payload_utf8.constData(), payload_utf8.size(), SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    const bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
+    return ok;
   }
 
   QVariantMap summary(const QString& path) const {
@@ -269,6 +278,32 @@ struct AnalysisJobBridge::TrackCacheStore {
   }
 };
 
+struct AnalysisJobBridge::SubmittedRequest {
+  QString path;
+  QString content_hash;
+  std::uint64_t generation{0};
+  FileStat pre_stat;
+  bool verify_file_identity{false};
+  bool is_batch{false};
+
+  bool verifyFileUnchanged() const {
+    if (!verify_file_identity) return true;
+    if (path.isEmpty() || !pre_stat.exists) return false;
+    const auto post_stat = statFile(path);
+    if (!post_stat.exists ||
+        post_stat.size_bytes != pre_stat.size_bytes ||
+        post_stat.modified_ms != pre_stat.modified_ms) {
+      return false;
+    }
+    if (!content_hash.isEmpty()) {
+      const auto fp = beatglass::library_detail::fingerprint_file(path.toStdString());
+      if (fp.status != beatglass::library_detail::FingerprintStatus::ok) return false;
+      if (QString::fromStdString(fp.digest) != content_hash) return false;
+    }
+    return true;
+  }
+};
+
 AnalysisJobBridge::AnalysisJobBridge(beatglass::library_detail::JobExecutor& executor, QObject* parent)
     : QObject(parent), runner_(executor), cache_store_(std::make_unique<TrackCacheStore>()) {
   poll_timer_.setInterval(50);
@@ -302,7 +337,8 @@ bool AnalysisJobBridge::cacheTrackPayload(const QString& path, const QString& ra
   if (path.isEmpty() || rawPayload.isEmpty() || !cache_store_ || !cache_store_->db) return false;
   const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
   if (!parsed) return false;
-  cache_store_->put(path, *parsed, rawPayload);
+  const auto st = statFile(path);
+  if (!cache_store_->put(path, st, *parsed, rawPayload)) return false;
   emit trackCacheUpdated(path);
   emit cacheChanged();
   return true;
@@ -312,22 +348,61 @@ int AnalysisJobBridge::camelotSortIndex(const QString& keyOrCamelot) const {
   return beatglass::camelot_sort_index(keyOrCamelot.toStdString());
 }
 
-void AnalysisJobBridge::publishPayloadToPresentation(const QString& path, const QString& rawPayload,
-                                                     bool persistToCache) {
-  const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
-  if (!parsed) return;
-  if (persistToCache && cache_store_ && !path.isEmpty()) {
-    cache_store_->put(path, *parsed, rawPayload);
-    emit cacheChanged();
-    emit trackCacheUpdated(path);
-  }
+void AnalysisJobBridge::publishTrackToPresentation(const beatglass::TrackAnalysisResult& track) {
   if (analysis_presentation_) {
-    analysis_presentation_->publishTrackAnalysis(*parsed);
+    analysis_presentation_->publishTrackAnalysis(track);
   }
   if (visualization_bridge_) {
     visualization_bridge_->clear();
     ++vis_revision_;
-    visualization_bridge_->apply(visualization_bridge_->generation(), vis_revision_, buildVisFrame(*parsed));
+    visualization_bridge_->apply(visualization_bridge_->generation(), vis_revision_, buildVisFrame(track));
+  }
+}
+
+void AnalysisJobBridge::handleCompletedRequest(const SubmittedRequest& req,
+                                               const QString& rawPayload,
+                                               const QString& displayedText,
+                                               bool fileUnchanged) {
+  const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
+  const bool matchesActiveSingle = !req.is_batch &&
+                                   req.generation == active_generation_ &&
+                                   req.path == sourcePath_;
+
+  // Persist strictly under the immutable submitted request path, only if the source file
+  // was verified unchanged between submission and decode completion.
+  if (parsed && fileUnchanged && cache_store_ && !req.path.isEmpty() && req.pre_stat.exists) {
+    if (cache_store_->put(req.path, req.pre_stat, *parsed, rawPayload)) {
+      emit cacheChanged();
+      emit trackCacheUpdated(req.path);
+    }
+  }
+
+  if (req.is_batch) {
+    if (parsed && fileUnchanged && !req.path.isEmpty() && req.path == sourcePath_) {
+      publishTrackToPresentation(*parsed);
+    }
+    return;
+  }
+
+  if (!matchesActiveSingle) {
+    // User switched tracks or cancelled while this worker finished:
+    // its cache write (if valid) went strictly to req.path; never overwrite the active track UI.
+    return;
+  }
+
+  if (!fileUnchanged) {
+    failureReason_ = QStringLiteral("Source file changed during analysis; discarded stale result.");
+    emit failureChanged();
+    if (!result_.isEmpty()) { result_.clear(); emit resultChanged(); }
+    status_ = QStringLiteral("Failed");
+    emit statusChanged();
+    return;
+  }
+
+  result_ = displayedText;
+  emit resultChanged();
+  if (parsed) {
+    publishTrackToPresentation(*parsed);
   }
 }
 
@@ -335,6 +410,13 @@ bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
   if (!cache_store_ || path.isEmpty()) return false;
   const QString payload = cache_store_->payload(path);
   if (payload.isEmpty()) return false;
+  const auto parsed = beatglass::deserialize_track_analysis_json(payload.toStdString());
+  if (!parsed) return false;
+  // Advance generation and detach polling for any previous track's in-flight job so
+  // its completion can cache safely under its own path without clobbering this track.
+  ++active_generation_;
+  retryable_.reset();
+  poll_timer_.stop();
   if (sourcePath_ != path) { sourcePath_ = path; emit sourceChanged(); }
   if (engineVersion_ != QString::fromLatin1(kDefaultEngineVersion) ||
       configurationId_ != QString::fromLatin1(kDefaultConfigId) ||
@@ -349,7 +431,7 @@ bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
   emit resultChanged();
   status_ = QStringLiteral("Complete");
   emit statusChanged();
-  publishPayloadToPresentation(path, payload, false);
+  publishTrackToPresentation(*parsed);
   return true;
 }
 
@@ -416,26 +498,39 @@ std::shared_ptr<beatglass::library::RetryableAnalysis> AnalysisJobBridge::submit
   emit resultChanged();
   for (const auto& operation : batch_) if (operation) operation->cancel();
   batch_.clear(); batchAccepted_ = batchRejected_ = batchResultsPublished_ = batchFailedCount_ = batchCancelledCount_ = batchCompletedCount_ = 0; batch_total_frames_ = 0; batch_progress_known_ = false; batchLastResult_.clear(); batchLastSource_.clear(); emit batchChanged();
+
+  const std::uint64_t generation = ++active_generation_;
+  auto req = std::make_shared<SubmittedRequest>();
+  req->path = sourcePath;
+  req->content_hash = QString::fromStdString(op.identity.content_hash);
+  req->generation = generation;
+  req->pre_stat = statFile(sourcePath);
+  req->verify_file_identity = req->pre_stat.exists;
+  req->is_batch = false;
+
   auto progress = op.progress;
-  auto publish = op.publish;
-  op.publish = [weak_self = weak_self_, publish](const std::string& value) {
-    if (publish) publish(value);
+  auto orig_publish = op.publish;
+  auto publish = [orig_publish = std::move(orig_publish), weak_self = weak_self_, req](const std::string& value) {
+    if (orig_publish) orig_publish(value);
     if (!weak_self) return;
+    const bool unchanged = req->verifyFileUnchanged();
     const auto raw = QString::fromUtf8(value.data(), static_cast<int>(value.size()));
     const auto displayed = displayedResult(value);
     const auto result = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
-    QMetaObject::invokeMethod(weak_self, [weak_self, result, raw] {
+    QMetaObject::invokeMethod(weak_self, [weak_self, result, raw, req, unchanged] {
       if (!weak_self) return;
-      weak_self->result_ = result;
-      emit weak_self->resultChanged();
-      weak_self->publishPayloadToPresentation(weak_self->sourcePath_, raw, true);
+      weak_self->handleCompletedRequest(*req, raw, result, unchanged);
     }, Qt::QueuedConnection);
   };
-  op.progress = [weak_self = weak_self_, progress](auto done, auto total) {
+  op.publish = [weak_self = weak_self_, publish](const std::string& value) {
+    if (!weak_self) return;
+    publish(value);
+  };
+  op.progress = [weak_self = weak_self_, progress, generation](auto done, auto total) {
     if (progress) progress(done, total);
     if (!weak_self) return;
-    QMetaObject::invokeMethod(weak_self, [weak_self, done, total] {
-      if (!weak_self) return;
+    QMetaObject::invokeMethod(weak_self, [weak_self, done, total, generation] {
+      if (!weak_self || weak_self->active_generation_ != generation) return;
       weak_self->frames_ = done;
       weak_self->total_frames_ = total;
       weak_self->progress_known_ = total > 0;
@@ -500,26 +595,38 @@ int AnalysisJobBridge::submitBatch(std::vector<beatglass::library::AnalysisOpera
   if (!failureReason_.isEmpty()) { failureReason_.clear(); emit failureChanged(); }
   if (retryable_ && canCancel()) retryable_->cancel();
   retryable_.reset();
+  const std::uint64_t batch_generation = ++active_generation_;
   if (!sourcePath_.isEmpty()) { sourcePath_.clear(); emit sourceChanged(); }
   batch_.clear(); batchAccepted_ = batchRejected_ = batchResultsPublished_ = batchFailedCount_ = batchCancelledCount_ = batchCompletedCount_ = 0; batch_total_frames_ = 0; batch_progress_known_ = false; batchLastResult_.clear(); batchLastSource_.clear();
   if (!result_.isEmpty()) { result_.clear(); emit resultChanged(); }
   for (auto& operation : operations) {
     if (static_cast<int>(batch_.size()) >= batchCapacity_) { ++batchRejected_; continue; }
     const auto sourcePath = QString::fromStdString(operation.source.path.string());
+    auto req = std::make_shared<SubmittedRequest>();
+    req->path = sourcePath;
+    req->content_hash = QString::fromStdString(operation.identity.content_hash);
+    req->generation = batch_generation;
+    req->pre_stat = statFile(sourcePath);
+    req->verify_file_identity = req->pre_stat.exists;
+    req->is_batch = true;
+
     auto publish = operation.publish;
-    operation.publish = [weak_self = weak_self_, publish, sourcePath](const std::string& value) {
+    operation.publish = [weak_self = weak_self_, publish, req](const std::string& value) {
       if (publish) publish(value);
       if (!weak_self) return;
+      const bool unchanged = req->verifyFileUnchanged();
       const auto raw = QString::fromUtf8(value.data(), static_cast<int>(value.size()));
       const auto displayed = displayedResult(value);
       const auto result = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
-      QMetaObject::invokeMethod(weak_self, [weak_self, result, raw, sourcePath] {
+      QMetaObject::invokeMethod(weak_self, [weak_self, result, raw, req, unchanged] {
         if (!weak_self) return;
-        ++weak_self->batchResultsPublished_;
-        weak_self->batchLastResult_ = result;
-        weak_self->batchLastSource_ = sourcePath;
-        emit weak_self->batchChanged();
-        weak_self->publishPayloadToPresentation(sourcePath, raw, true);
+        if (req->generation == weak_self->active_generation_) {
+          ++weak_self->batchResultsPublished_;
+          weak_self->batchLastResult_ = result;
+          weak_self->batchLastSource_ = req->path;
+          emit weak_self->batchChanged();
+        }
+        weak_self->handleCompletedRequest(*req, raw, result, unchanged);
       }, Qt::QueuedConnection);
     };
     const auto source_total = operation.source.size_bytes;

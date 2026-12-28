@@ -1,6 +1,11 @@
 # Beatglass Musical Intelligence Benchmark Report
 
-## 1. Annotated Music Corpus (12 Tracks)
+> Note: Automated CTest runs evaluate deterministic synthesized music fixtures
+> (multi-instrument kick, snare, bass, pad, and arp progressions) so CI stays
+> self-contained without copyrighted audio. Use `beatglass-cli --json <path>`
+> to evaluate real annotated audio files or mixes.
+
+## 1. Synthetic Annotated Music Corpus (12 Tracks)
 
 | Track | Genre | True BPM | Est BPM | True Key | Est Key (Camelot) | Uncertainty | Chord Acc | Beat Phase MAE | Live Chord Delay (med) |
 | --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: |
@@ -27,17 +32,17 @@
 - **Mean beat-phase MAE**: 0.070 beats
 - **Live BPM settling time (median)**: 1.81 s
 - **Live Key settling time (median)**: 0.60 s
-- **Live chord-change delay (median / p95)**: 214 ms / 250 ms
+- **Live chord-change delay (median / p95)**: 214 ms / 252 ms
 
-## 2. Actual DJ Transitions (Live Causal Pipeline)
+## 2. Simulated DJ Transitions (Live Causal Pipeline)
 
-| Scenario | Target BPM | Settled BPM | BPM Settle | Target Key | Settled Key | Key Settle | Mid-Mix Uncertainty |
-| --- | ---: | ---: | ---: | --- | --- | ---: | --- |
-| Hard Cut (120 Am -> 128 C) | 128.0 | 128.5 | 1.90 s | C major (8B) | F major (7B) | 0.00 s | n/a |
-| Beatmatched Harmonic Fade (124 Am -> 124 Em) | 124.0 | 124.3 | 0.00 s | E minor (9A) | G major (9B) | 4.67 s | confident |
-| Clashing Fade (124 C -> 124 F#) | 124.0 | 124.0 | 2.85 s | F# major (2B) | Eb minor (2A) | 1.72 s | confident |
-| Tempo Ramp + Key Change (118 Em -> 128 Dm) | 128.0 | 128.4 | 2.36 s | D minor (7A) | F major (7B) | 1.80 s | confident |
-| Breakdown Silence -> Drop (124 Am) | 124.0 | 124.0 | 1.64 s | A minor (8A) | C major (8B) | 0.00 s | ambiguous |
+| Scenario | Target BPM | Settled BPM | BPM Settle (sustained) | Target Key | Settled Key | Exact Key | Key Settle | Mid-Mix Uncertainty |
+| --- | ---: | ---: | ---: | --- | --- | :---: | ---: | --- |
+| Hard Cut (124 Am -> 128 C) | 128.0 | 128.5 | 1.90 s | C major (8B) | A minor (8A) | no | 0.00 s | n/a |
+| Beatmatched Harmonic Fade (124 Am -> 124 Em) | 124.0 | 124.3 | 0.00 s | E minor (9A) | E minor (9A) | yes | 0.00 s | confident |
+| Clashing Fade (128 C -> 124 F#) | 124.0 | 124.0 | 2.85 s | F# major (2B) | F# major (2B) | yes | 3.90 s | provisional |
+| Tempo Ramp + Key Change (118 Em -> 128 Dm) | 128.0 | 128.4 | 2.36 s | D minor (7A) | D minor (7A) | yes | 2.22 s | provisional |
+| Breakdown Silence -> Drop (124 Am) | 124.0 | 124.0 | 1.64 s | A minor (8A) | A minor (8A) | yes | 0.48 s | unknown |
 
 ## 3. Honest Uncertainty (Negative Controls)
 

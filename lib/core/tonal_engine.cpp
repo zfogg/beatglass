@@ -283,8 +283,10 @@ struct TonalEngine::Impl {
     int chord_idx{-1};
     float weight{};
   };
-  static constexpr std::size_t kRollingWindowFrames = 192; // ~8.9 s at 46 ms hop
+  static constexpr std::size_t kRollingWindowFrames = 176; // ~8.2 s at 46 ms hop (~one 4-bar phrase)
   std::deque<RollingEntry> rolling_history;
+  int rolling_phrase_anchor_chord{-1};
+  std::size_t silent_hops{0};
 
   // Full-track accumulated key evidence.
   std::array<double, 12> track_chroma_sum{};
@@ -337,6 +339,8 @@ struct TonalEngine::Impl {
     tuning_sin = 0.0;
     tuning_offset_semitones = 0.0f;
     rolling_history.clear();
+    rolling_phrase_anchor_chord = -1;
+    silent_hops = 0;
     track_chroma_sum.fill(0.0);
     track_bass_sum.fill(0.0);
     track_chord_weights.fill(0.0);
@@ -395,13 +399,20 @@ struct TonalEngine::Impl {
     const float rms = static_cast<float>(std::sqrt(power_sum / static_cast<double>(win_size)));
 
     if (rms < 1.5e-4f) {
-      // Silence: decay smooth chroma and emit silent frame for offline segmentation.
+      // Silence: decay smooth chroma, clear rolling key after >= 1.0 s of silence,
+      // and emit a silent frame for offline segmentation.
+      ++silent_hops;
       has_smooth_chroma = false;
       active_chord_idx = -1;
       candidate_chord_idx = -1;
       candidate_streak = 0;
       active_chord_score = 0.0f;
       active_chord_uncertainty = UncertaintyLevel::unknown;
+      if (static_cast<double>(silent_hops) * hop_seconds >= 0.95) {
+        rolling_history.clear();
+        rolling_phrase_anchor_chord = -1;
+        latest_rolling_key = KeyEstimate{};
+      }
       if (retain_frames && track_frames.size() < kMaxRetainedTrackFrames) {
         TonalFrame tf{};
         tf.epoch = epoch;
@@ -413,6 +424,7 @@ struct TonalEngine::Impl {
       }
       return;
     }
+    silent_hops = 0;
 
     fft_plan.execute(fft_output, fft_input, fft_scratch.data());
     const std::size_t num_bins = win_size / 2 + 1;
@@ -587,36 +599,197 @@ struct TonalEngine::Impl {
     }
     track_tonal_seconds += hop_seconds * static_cast<double>(effective_tonalness);
 
-    // Update rolling window with exponential recency weighting for responsive DJ transitions.
+    // Update rolling window for responsive DJ transitions while keeping a full
+    // ~8-second 4-bar phrase balanced so bar 4 does not override bar 1's tonic.
     if (rolling_history.size() >= kRollingWindowFrames) {
       rolling_history.pop_front();
     }
     rolling_history.push_back({frame_start, chroma, bass_chroma, frame_chord_idx, frame_weight});
 
+    // Compute short-window (~1.6s) chroma to detect clashing crossfades and sharp track cuts.
+    constexpr std::size_t kShortFrames = 36;
+    std::array<float, 12> short_c{};
+    float short_l1 = 0.0f;
+    const std::size_t short_begin = rolling_history.size() > kShortFrames
+        ? rolling_history.size() - kShortFrames : 0;
+    for (std::size_t idx = short_begin; idx < rolling_history.size(); ++idx) {
+      const float w = rolling_history[idx].weight;
+      for (std::size_t pc = 0; pc < 12; ++pc) {
+        short_c[pc] += rolling_history[idx].chroma[pc] * w;
+      }
+    }
+    for (float v : short_c) short_l1 += std::max(0.0f, v);
+    float short_diatonic_conc = 1.0f;
+    if (short_l1 > 1e-6f) {
+      std::array<float, 12> sorted_short = short_c;
+      std::sort(sorted_short.begin(), sorted_short.end(), std::greater<float>());
+      float top7 = 0.0f;
+      for (std::size_t i = 0; i < 7; ++i) top7 += std::max(0.0f, sorted_short[i]);
+      short_diatonic_conc = top7 / short_l1;
+    }
+
+    // Prune stale pre-cut frames ONLY on a genuine chromatic key/scale change (never on
+    // in-key chord pairs like Am-F -> C-G whose union stays >90% inside one 7-note scale).
+    constexpr std::size_t kCutFrames = 70;
+    if (rolling_history.size() > kCutFrames * 2 && short_diatonic_conc >= 0.84f) {
+      std::array<float, 12> new_c{};
+      std::array<float, 12> old_c{};
+      const std::size_t split = rolling_history.size() - kCutFrames;
+      for (std::size_t idx = 0; idx < split; ++idx) {
+        const float w = rolling_history[idx].weight;
+        for (std::size_t pc = 0; pc < 12; ++pc) old_c[pc] += rolling_history[idx].chroma[pc] * w;
+      }
+      for (std::size_t idx = split; idx < rolling_history.size(); ++idx) {
+        const float w = rolling_history[idx].weight;
+        for (std::size_t pc = 0; pc < 12; ++pc) new_c[pc] += rolling_history[idx].chroma[pc] * w;
+      }
+      l2_normalize(new_c);
+      l2_normalize(old_c);
+      std::array<float, 12> union_c{};
+      float union_l1 = 0.0f;
+      float sim = 0.0f;
+      for (std::size_t pc = 0; pc < 12; ++pc) {
+        sim += new_c[pc] * old_c[pc];
+        union_c[pc] = new_c[pc] + old_c[pc];
+        union_l1 += union_c[pc];
+      }
+      std::sort(union_c.begin(), union_c.end(), std::greater<float>());
+      float union_top7 = 0.0f;
+      for (std::size_t i = 0; i < 7; ++i) union_top7 += union_c[i];
+      const float union_diatonic = union_l1 > 1e-6f ? (union_top7 / union_l1) : 1.0f;
+      if (sim < 0.55f && union_diatonic < 0.84f) {
+        while (rolling_history.size() > kCutFrames) {
+          rolling_history.pop_front();
+        }
+        rolling_phrase_anchor_chord = -1;
+      }
+    }
+
+    // Anchor on the first sustained tonal chord after fresh start or silence reset.
+    if (rolling_phrase_anchor_chord < 0 && frame_chord_idx >= 0 && rolling_history.size() <= 16 &&
+        rolling_history.size() >= 5) {
+      int agree = 0;
+      for (std::size_t k = rolling_history.size() - 5; k < rolling_history.size(); ++k) {
+        if (rolling_history[k].chord_idx == frame_chord_idx) ++agree;
+      }
+      if (agree >= 4) {
+        rolling_phrase_anchor_chord = frame_chord_idx;
+      }
+    }
+
     std::array<float, 12> rolling_c{};
     std::array<float, 12> rolling_b{};
     std::array<float, 24> rolling_chords{};
+    std::array<float, 24> raw_chord_counts{};
     double rolling_tonal_sec = 0.0;
     const std::size_t n_hist = rolling_history.size();
+    std::vector<int> stable_seq;
+    stable_seq.reserve(16);
+    int run_chord = -1;
+    int run_len = 0;
+
+    // First pass: measure per-chord occupancy so a partial-loop window (e.g. 1.3 phrases)
+    // cannot double-count bars 3-4 over bar 1 in chroma, bass, or chord histograms.
     for (std::size_t idx = 0; idx < n_hist; ++idx) {
-      // Smooth recency weight across an ~8-second harmonic phrase so the final chord
-      // of a 4-bar loop does not override the tonic while transitions still settle in ~2-4s.
+      const int cidx = rolling_history[idx].chord_idx;
+      if (cidx >= 0) raw_chord_counts[static_cast<std::size_t>(cidx)] += rolling_history[idx].weight;
+    }
+    float nonzero_sum = 0.0f;
+    int nonzero_cnt = 0;
+    for (float c : raw_chord_counts) {
+      if (c > 1e-4f) {
+        nonzero_sum += c;
+        ++nonzero_cnt;
+      }
+    }
+    const float target_chord_cap = nonzero_cnt > 0 ? (1.15f * nonzero_sum / static_cast<float>(nonzero_cnt)) : 1.0f;
+
+    for (std::size_t idx = 0; idx < n_hist; ++idx) {
       const double age = static_cast<double>(n_hist - 1 - idx);
-      const float recency = static_cast<float>(std::exp(-age / 96.0));
-      const float w = rolling_history[idx].weight * recency;
+      const float recency = static_cast<float>(std::exp(-age / 260.0));
+      float w = rolling_history[idx].weight * recency;
+      const int cidx = rolling_history[idx].chord_idx;
+      if (cidx >= 0) {
+        const float occ = raw_chord_counts[static_cast<std::size_t>(cidx)];
+        if (occ > target_chord_cap) {
+          w *= (target_chord_cap / occ);
+        }
+        rolling_chords[static_cast<std::size_t>(cidx)] += w;
+        if (cidx == run_chord) {
+          ++run_len;
+        } else {
+          if (run_len >= 5 && run_chord >= 0 &&
+              (stable_seq.empty() || stable_seq.back() != run_chord)) {
+            stable_seq.push_back(run_chord);
+          }
+          run_chord = cidx;
+          run_len = 1;
+        }
+      }
       for (std::size_t pc = 0; pc < 12; ++pc) {
         rolling_c[pc] += rolling_history[idx].chroma[pc] * w;
         rolling_b[pc] += rolling_history[idx].bass[pc] * w;
       }
-      if (rolling_history[idx].chord_idx >= 0) {
-        rolling_chords[static_cast<std::size_t>(rolling_history[idx].chord_idx)] += w;
-      }
       rolling_tonal_sec += hop_seconds;
+    }
+    if (run_len >= 5 && run_chord >= 0 && (stable_seq.empty() || stable_seq.back() != run_chord)) {
+      stable_seq.push_back(run_chord);
+    }
+
+    float total_cw = 0.0f;
+    for (float v : rolling_chords) total_cw += v;
+
+    // Harmonic grammar disambiguation (works mid-track without knowing bar 1):
+    // Distinguish Aeolian minor loops (bVII -> i -> bVI and i -> bVI -> bIII, e.g. Am->F->C->G,
+    // Em->C->G->D, Dm->Bb->F->C) from major progressions (I -> V -> IV and I -> V -> vi).
+    if (total_cw > 1e-6f && stable_seq.size() >= 3) {
+      for (std::size_t i = 0; i + 2 < stable_seq.size(); ++i) {
+        const int a = stable_seq[i];
+        const int b = stable_seq[i + 1];
+        const int c = stable_seq[i + 2];
+        // Aeolian minor signature 1: major bVII -> minor i -> major bVI
+        if (a < 12 && b >= 12 && c < 12) {
+          const int tonic_pc = b - 12;
+          if (a == (tonic_pc + 10) % 12 && c == (tonic_pc + 8) % 12) {
+            rolling_chords[static_cast<std::size_t>(b)] += 0.35f * total_cw;
+          }
+        }
+        // Aeolian minor signature 2: minor i -> major bVI -> major bIII
+        if (a >= 12 && b < 12 && c < 12) {
+          const int tonic_pc = a - 12;
+          if (b == (tonic_pc + 8) % 12 && c == (tonic_pc + 3) % 12) {
+            rolling_chords[static_cast<std::size_t>(a)] += 0.35f * total_cw;
+          }
+        }
+        // Major progression signature: major I -> major V -> major IV (e.g. F# -> C# -> B)
+        if (a < 12 && b < 12 && c < 12) {
+          const int tonic_pc = a;
+          if (b == (tonic_pc + 7) % 12 && c == (tonic_pc + 5) % 12) {
+            rolling_chords[static_cast<std::size_t>(a)] += 0.35f * total_cw;
+          }
+        }
+      }
+    }
+
+    // If a fresh-start/post-silence phrase anchor is still active, reinforce it.
+    if (rolling_phrase_anchor_chord >= 0 && total_cw > 1e-6f) {
+      const auto aidx = static_cast<std::size_t>(rolling_phrase_anchor_chord);
+      if (rolling_chords[aidx] >= 0.08f * total_cw) {
+        rolling_chords[aidx] *= 1.85f;
+      } else {
+        rolling_phrase_anchor_chord = -1;
+      }
     }
     l2_normalize(rolling_c);
     l2_normalize(rolling_b);
 
     latest_rolling_key = classify_key(rolling_c, rolling_b, rolling_tonal_sec, false, rolling_chords);
+    // Honest mid-mix uncertainty: if the latest ~1.6s contains simultaneous clashing keys
+    // (energy spread outside any 7-note diatonic set), downgrade rolling key to ambiguous.
+    if (rolling_history.size() >= kShortFrames && short_diatonic_conc < 0.78f &&
+        latest_rolling_key.uncertainty != UncertaintyLevel::unknown) {
+      latest_rolling_key.uncertainty = UncertaintyLevel::ambiguous;
+    }
 
     std::array<float, 12> track_c{};
     std::array<float, 12> track_b{};

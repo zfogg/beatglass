@@ -5,12 +5,14 @@
 #include "visualization_presentation_bridge.hpp"
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
 #include "analysis_job_bridge.hpp"
+#include "beatglass/library/detail/file_fingerprint.hpp"
 #include "beatglass/library/detail/job_executor.hpp"
 #endif
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <future>
 #include <memory>
 
 class LivePresentationTest : public QObject {
@@ -226,6 +228,165 @@ private slots:
     const QVariantMap staleSummary = bridge.cachedTrackSummary(audioPath);
     QVERIFY(!staleSummary.value(QStringLiteral("found")).toBool());
     QVERIFY(staleSummary.value(QStringLiteral("stale")).toBool());
+  }
+
+  void analysisJobBridgeIsolatesCrossTrackCompletionAndPreventsCacheCorruption() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString pathA = dir.filePath(QStringLiteral("track-a.wav"));
+    const QString pathB = dir.filePath(QStringLiteral("track-b.wav"));
+    {
+      QFile fa(pathA);
+      QVERIFY(fa.open(QIODevice::WriteOnly));
+      fa.write("track-a-audio-bytes");
+      QFile fb(pathB);
+      QVERIFY(fb.open(QIODevice::WriteOnly));
+      fb.write("track-b-audio-bytes-longer");
+    }
+
+    auto makePayload = [](float bpm, std::uint8_t pc, beatglass::MusicalMode mode) {
+      beatglass::TrackAnalysisResult r;
+      r.format = "WAV";
+      r.sample_rate = 44100;
+      r.channels = 2;
+      r.total_frames = 441000;
+      r.duration_seconds = 10.0;
+      r.bpm = bpm;
+      r.tempo_uncertainty = beatglass::UncertaintyLevel::confident;
+      r.track_key.key = beatglass::make_musical_key(pc, mode);
+      r.track_key.uncertainty = beatglass::UncertaintyLevel::confident;
+      r.waveform = {{-0.4f, 0.4f}, {-0.6f, 0.6f}};
+      return QString::fromStdString(beatglass::serialize_track_analysis_json(r));
+    };
+
+    const QString payloadA = makePayload(128.0f, 2, beatglass::MusicalMode::minor);  // D minor (7A)
+    const QString payloadB = makePayload(118.0f, 4, beatglass::MusicalMode::minor);  // E minor (9A)
+
+    beatglass::library_detail::JobExecutor executor(2);
+    AnalysisJobBridge bridge(executor);
+    AnalysisPresentation analysis;
+    VisualizationPresentationBridge vis;
+    bridge.setPresentationTargets(&analysis, &vis);
+    QVERIFY(bridge.setCacheDatabasePath(dir.filePath(QStringLiteral("isolated.sqlite"))));
+
+    // Pre-cache track B.
+    QVERIFY(bridge.cacheTrackPayload(pathB, payloadB));
+
+    // Start async analysis for track A, gated on a promise so we can switch to B mid-flight.
+    std::promise<void> startedA;
+    std::promise<void> releaseA;
+    auto releaseFuture = releaseA.get_future().share();
+    beatglass::library::AnalysisOperation opA;
+    const auto hashA = beatglass::library_detail::fingerprint_file(pathA.toStdString()).digest;
+    opA.source.path = pathA.toStdString();
+    opA.source.size_bytes = 19;
+    opA.source.modified_ns = 1;
+    opA.source.content_hash = hashA;
+    opA.identity.content_hash = hashA;
+    opA.identity.engine_version = "beatglass-musical-intelligence-v2";
+    opA.identity.configuration_id = "musical-intelligence-v2";
+    opA.identity.mode = "offline";
+    opA.verify = [](std::stop_token) { return beatglass::FileVerificationResult{beatglass::FileVerificationOutcome::match}; };
+    opA.decode = [payloadA, &startedA, releaseFuture](std::stop_token, const auto&) {
+      startedA.set_value();
+      releaseFuture.wait();
+      return payloadA.toStdString();
+    };
+    opA.publish = [](const std::string&) {};
+
+    QVERIFY(bridge.submit(std::move(opA)) != nullptr);
+    QCOMPARE(startedA.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    // While track A is still running, open cached track B.
+    QVERIFY(bridge.loadCachedTrack(pathB));
+    QCOMPARE(analysis.camelot(), QStringLiteral("9A"));
+    QCOMPARE(analysis.bpm(), QStringLiteral("118.0"));
+
+    // Now let track A finish.
+    QSignalSpy cacheSpy(&bridge, &AnalysisJobBridge::trackCacheUpdated);
+    releaseA.set_value();
+    QTRY_VERIFY_WITH_TIMEOUT(cacheSpy.count() >= 1, 2000);
+    QTest::qWait(60);
+
+    // Track B's presentation AND persistent cache must remain untouched (still E minor / 9A / 118 BPM).
+    QCOMPARE(analysis.camelot(), QStringLiteral("9A"));
+    QCOMPARE(analysis.bpm(), QStringLiteral("118.0"));
+    const QVariantMap sumB = bridge.cachedTrackSummary(pathB);
+    QVERIFY(sumB.value(QStringLiteral("found")).toBool());
+    QCOMPARE(sumB.value(QStringLiteral("camelot")).toString(), QStringLiteral("9A"));
+    QVERIFY(qAbs(sumB.value(QStringLiteral("bpm")).toDouble() - 118.0) < 0.01);
+
+    // Track A's result was safely persisted strictly under pathA (D minor / 7A / 128 BPM).
+    const QVariantMap sumA = bridge.cachedTrackSummary(pathA);
+    QVERIFY(sumA.value(QStringLiteral("found")).toBool());
+    QCOMPARE(sumA.value(QStringLiteral("camelot")).toString(), QStringLiteral("7A"));
+    QVERIFY(qAbs(sumA.value(QStringLiteral("bpm")).toDouble() - 128.0) < 0.01);
+  }
+
+  void analysisJobBridgeRefusesToCacheModifiedFileDuringDecode() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString pathA = dir.filePath(QStringLiteral("mutating.wav"));
+    {
+      QFile fa(pathA);
+      QVERIFY(fa.open(QIODevice::WriteOnly));
+      fa.write("original-version-of-audio");
+    }
+
+    beatglass::TrackAnalysisResult r;
+    r.format = "WAV";
+    r.sample_rate = 44100;
+    r.channels = 1;
+    r.total_frames = 44100;
+    r.duration_seconds = 1.0;
+    r.bpm = 124.0f;
+    r.track_key.key = beatglass::make_musical_key(9, beatglass::MusicalMode::minor);
+    r.track_key.uncertainty = beatglass::UncertaintyLevel::confident;
+    const QString payload = QString::fromStdString(beatglass::serialize_track_analysis_json(r));
+
+    beatglass::library_detail::JobExecutor executor(1);
+    AnalysisJobBridge bridge(executor);
+    AnalysisPresentation analysis;
+    bridge.setPresentationTargets(&analysis, nullptr);
+    QVERIFY(bridge.setCacheDatabasePath(dir.filePath(QStringLiteral("toctou.sqlite"))));
+
+    std::promise<void> started;
+    std::promise<void> release;
+    auto releaseFuture = release.get_future().share();
+    beatglass::library::AnalysisOperation op;
+    const auto hashMut = beatglass::library_detail::fingerprint_file(pathA.toStdString()).digest;
+    op.source.path = pathA.toStdString();
+    op.source.size_bytes = 25;
+    op.source.modified_ns = 1;
+    op.source.content_hash = hashMut;
+    op.identity.content_hash = hashMut;
+    op.identity.engine_version = "beatglass-musical-intelligence-v2";
+    op.identity.configuration_id = "musical-intelligence-v2";
+    op.identity.mode = "offline";
+    op.verify = [](std::stop_token) { return beatglass::FileVerificationResult{beatglass::FileVerificationOutcome::match}; };
+    op.decode = [payload, &started, releaseFuture](std::stop_token, const auto&) {
+      started.set_value();
+      releaseFuture.wait();
+      return payload.toStdString();
+    };
+    op.publish = [](const std::string&) {};
+
+    QVERIFY(bridge.submit(std::move(op)) != nullptr);
+    QCOMPARE(started.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    // Mutate the file on disk while decoding is in flight.
+    {
+      QFile fa(pathA);
+      QVERIFY(fa.open(QIODevice::WriteOnly | QIODevice::Append));
+      fa.write("-mutated-mid-decode");
+    }
+
+    release.set_value();
+    QTRY_COMPARE_WITH_TIMEOUT(bridge.status(), QStringLiteral("Failed"), 2000);
+
+    // Stale/torn result must NOT be written into SQLite cache or published to presentation.
+    QCOMPARE(bridge.cachedTrackCount(), 0);
+    QVERIFY(!analysis.hasResult());
   }
 #endif
 };

@@ -203,7 +203,11 @@ int main() {
   std::vector<double> chord_delays_ms;
 
   std::cout << "# Beatglass Musical Intelligence Benchmark Report\n\n";
-  std::cout << "## 1. Annotated Music Corpus (12 Tracks)\n\n";
+  std::cout << "> Note: Automated CTest runs evaluate deterministic synthesized music fixtures\n"
+            << "> (multi-instrument kick, snare, bass, pad, and arp progressions) so CI stays\n"
+            << "> self-contained without copyrighted audio. Use `beatglass-cli --json <path>`\n"
+            << "> to evaluate real annotated audio files or mixes.\n\n";
+  std::cout << "## 1. Synthetic Annotated Music Corpus (12 Tracks)\n\n";
   std::cout << "| Track | Genre | True BPM | Est BPM | True Key | Est Key (Camelot) | Uncertainty | Chord Acc | Beat Phase MAE | Live Chord Delay (med) |\n";
   std::cout << "| --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: |\n";
 
@@ -327,13 +331,18 @@ int main() {
             << "- **Live chord-change delay (median / p95)**: " << std::setprecision(0)
             << median(chord_delays_ms) << " ms / " << percentile(chord_delays_ms, 0.95) << " ms\n\n";
 
-  // Section 2: DJ Transitions Benchmark
-  std::cout << "## 2. Actual DJ Transitions (Live Causal Pipeline)\n\n";
-  std::cout << "| Scenario | Target BPM | Settled BPM | BPM Settle | Target Key | Settled Key | Key Settle | Mid-Mix Uncertainty |\n";
-  std::cout << "| --- | ---: | ---: | ---: | --- | --- | ---: | --- |\n";
+  // Section 2: DJ Transitions Benchmark (sustained settling & hard assertions)
+  std::cout << "## 2. Simulated DJ Transitions (Live Causal Pipeline)\n\n";
+  std::cout << "| Scenario | Target BPM | Settled BPM | BPM Settle (sustained) | Target Key | Settled Key | Exact Key | Key Settle | Mid-Mix Uncertainty |\n";
+  std::cout << "| --- | ---: | ---: | ---: | --- | --- | :---: | ---: | --- |\n";
+
+  int transitions_bpm_ok = 0;
+  int transitions_key_exact = 0;
+  int transitions_key_compat = 0;
+  bool clashing_fade_uncertain = false;
 
   auto run_transition = [&](const std::string& label, const AnnotatedTrack& a, const AnnotatedTrack& b,
-                            double crossfade_sec, double silence_gap_sec) {
+                            double crossfade_sec, double silence_gap_sec, bool is_clashing_fade = false) {
     const auto sa = render_track(a, 501);
     const auto sb = render_track(b, 502);
     const std::size_t cf_frames = static_cast<std::size_t>(std::llround(crossfade_sec * kRate));
@@ -368,11 +377,17 @@ int main() {
     const auto target_key = beatglass::make_musical_key(b.key_pc, b.key_mode);
     beatglass::MusicalIntelligenceEngine live(kRate, false);
     constexpr std::size_t kChunk = 1024;
+    const double chunk_sec = static_cast<double>(kChunk) / static_cast<double>(kRate);
+    constexpr double kSustainedSec = 1.5;
+
+    double bpm_streak_start = -1.0;
     double bpm_settle = -1.0;
+    double key_streak_start = -1.0;
     double key_settle = -1.0;
     std::string mid_uncertainty = "n/a";
+    bool saw_mid_ambiguous_or_provisional = false;
     double final_bpm = 0.0;
-    std::string final_key = "Unknown";
+    std::optional<beatglass::MusicalKey> final_key_val;
 
     for (std::size_t pos = 0; pos < mix.size(); pos += kChunk) {
       const std::size_t n = std::min(kChunk, mix.size() - pos);
@@ -380,8 +395,15 @@ int main() {
       const auto te = live.tempo_estimate();
       const auto ts = live.tonal_snapshot();
 
-      if (crossfade_sec > 0.0 && pos <= transition_point && pos + n > transition_point) {
-        mid_uncertainty = beatglass::uncertainty_label(ts.rolling_key.uncertainty);
+      if (crossfade_sec > 0.0 && pos + n >= transition_point && pos <= transition_point + cf_frames / 2) {
+        if (ts.rolling_key.uncertainty == beatglass::UncertaintyLevel::ambiguous ||
+            ts.rolling_key.uncertainty == beatglass::UncertaintyLevel::provisional ||
+            ts.rolling_key.uncertainty == beatglass::UncertaintyLevel::unknown) {
+          saw_mid_ambiguous_or_provisional = true;
+          mid_uncertainty = beatglass::uncertainty_label(ts.rolling_key.uncertainty);
+        } else if (mid_uncertainty == "n/a") {
+          mid_uncertainty = beatglass::uncertainty_label(ts.rolling_key.uncertainty);
+        }
       }
       if (gap_frames > 0 && pos >= sa.mono.size() + kRate && pos < transition_point) {
         mid_uncertainty = beatglass::uncertainty_label(ts.rolling_key.uncertainty);
@@ -389,47 +411,73 @@ int main() {
 
       if (pos + n > transition_point) {
         const double elapsed = static_cast<double>((pos + n) - transition_point) / kRate;
-        if (bpm_settle < 0.0 && te.bpm && std::abs(*te.bpm - b.bpm) / b.bpm <= 0.03) {
-          bpm_settle = elapsed;
+        const bool bpm_match = te.bpm && std::abs(*te.bpm - b.bpm) / b.bpm <= 0.03;
+        if (bpm_match) {
+          if (bpm_streak_start < 0.0) bpm_streak_start = elapsed;
+          if (bpm_settle < 0.0 && (elapsed - bpm_streak_start + chunk_sec) >= kSustainedSec) {
+            bpm_settle = bpm_streak_start;
+          }
+        } else {
+          bpm_streak_start = -1.0;
         }
-        if (key_settle < 0.0 && ts.rolling_key.key &&
-            beatglass::keys_harmonically_compatible(*ts.rolling_key.key, target_key)) {
-          key_settle = elapsed;
+
+        const bool key_match = ts.rolling_key.key &&
+            beatglass::keys_harmonically_compatible(*ts.rolling_key.key, target_key);
+        if (key_match) {
+          if (key_streak_start < 0.0) key_streak_start = elapsed;
+          if (key_settle < 0.0 && (elapsed - key_streak_start + chunk_sec) >= kSustainedSec) {
+            key_settle = key_streak_start;
+          }
+        } else {
+          key_streak_start = -1.0;
         }
       }
       if (te.bpm) final_bpm = *te.bpm;
-      if (ts.rolling_key.key) {
-        final_key = ts.rolling_key.key->label + " (" + ts.rolling_key.key->camelot + ")";
-      }
+      if (ts.rolling_key.key) final_key_val = *ts.rolling_key.key;
     }
 
+    const bool bpm_ok = (bpm_settle >= 0.0) && std::abs(final_bpm - b.bpm) / b.bpm <= 0.03;
+    const bool exact_ok = final_key_val &&
+                          final_key_val->pitch_class == target_key.pitch_class &&
+                          final_key_val->mode == target_key.mode;
+    const bool compat_ok = final_key_val && beatglass::keys_harmonically_compatible(*final_key_val, target_key);
+    if (bpm_ok) ++transitions_bpm_ok;
+    if (exact_ok) ++transitions_key_exact;
+    if (compat_ok) ++transitions_key_compat;
+    if (is_clashing_fade && saw_mid_ambiguous_or_provisional) clashing_fade_uncertain = true;
+
+    const std::string final_key = final_key_val
+        ? (final_key_val->label + " (" + final_key_val->camelot + ")")
+        : "Unknown";
     std::cout << "| " << label << " | " << std::fixed << std::setprecision(1) << b.bpm
               << " | " << final_bpm << " | "
               << (bpm_settle >= 0.0 ? (std::to_string(bpm_settle).substr(0, 4) + " s") : "unsettled")
               << " | " << target_key.label << " (" << target_key.camelot << ") | "
-              << final_key << " | "
+              << final_key << " | " << (exact_ok ? "yes" : "no") << " | "
               << (key_settle >= 0.0 ? (std::to_string(key_settle).substr(0, 4) + " s") : "unsettled")
               << " | " << mid_uncertainty << " |\n";
   };
 
-  run_transition("Hard Cut (120 Am -> 128 C)", corpus[0], corpus[3], 0.0, 0.0);
+  run_transition("Hard Cut (124 Am -> 128 C)", corpus[0], corpus[3], 0.0, 0.0);
   run_transition("Beatmatched Harmonic Fade (124 Am -> 124 Em)", corpus[0],
                  {"Track B", "House", 124.0, 4, MusicalMode::minor, 440.0,
                   {{4, MusicalMode::minor, 4}, {0, MusicalMode::major, 4}, {7, MusicalMode::major, 4}, {2, MusicalMode::major, 4}}, 2},
                  4.0, 0.0);
-  run_transition("Clashing Fade (124 C -> 124 F#)", corpus[3],
+  run_transition("Clashing Fade (128 C -> 124 F#)", corpus[3],
                  {"Clash B", "Techno", 124.0, 6, MusicalMode::major, 440.0,
                   {{6, MusicalMode::major, 4}, {1, MusicalMode::major, 4}, {11, MusicalMode::major, 4}, {3, MusicalMode::minor, 4}}, 2},
-                 4.0, 0.0);
+                 4.0, 0.0, true);
   run_transition("Tempo Ramp + Key Change (118 Em -> 128 Dm)", corpus[1], corpus[2], 3.0, 0.0);
   run_transition("Breakdown Silence -> Drop (124 Am)", corpus[0], corpus[0], 0.0, 2.0);
 
-  // Section 3: Honest Uncertainty Verification
+  // Section 3: Honest Uncertainty Verification (strictly asserted)
   std::cout << "\n## 3. Honest Uncertainty (Negative Controls)\n\n";
   std::cout << "| Control Signal | Key Label | Key Uncertainty | Tempo BPM | Tempo Uncertainty |\n";
   std::cout << "| --- | --- | --- | --- | --- |\n";
 
-  auto run_control = [&](const std::string& name, const std::vector<float>& pcm) {
+  bool controls_ok = true;
+  auto run_control = [&](const std::string& name, const std::vector<float>& pcm,
+                         bool expect_no_tempo, double expected_bpm = 0.0) {
     beatglass::MusicalIntelligenceEngine eng(kRate, true);
     eng.process(pcm, 1, 0, false);
     const auto r = eng.finalize_track("WAV", 1, pcm.size());
@@ -438,24 +486,35 @@ int main() {
               << beatglass::uncertainty_label(r.track_key.uncertainty) << " | "
               << (r.bpm ? std::to_string(static_cast<int>(std::lround(*r.bpm))) : "Unknown") << " | "
               << beatglass::uncertainty_label(r.tempo_uncertainty) << " |\n";
+    if (r.track_key.key.has_value() || r.track_key.uncertainty != beatglass::UncertaintyLevel::unknown) {
+      controls_ok = false;
+    }
+    if (expect_no_tempo && r.bpm.has_value()) {
+      controls_ok = false;
+    }
+    if (!expect_no_tempo && (!r.bpm.has_value() || std::abs(*r.bpm - expected_bpm) / expected_bpm > 0.03)) {
+      controls_ok = false;
+    }
   };
 
-  run_control("Pure Silence (4s)", std::vector<float>(kRate * 4, 0.0f));
+  run_control("Pure Silence (4s)", std::vector<float>(kRate * 4, 0.0f), true);
   {
     std::mt19937 rng(99);
     std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
     std::vector<float> noise(kRate * 6);
     for (float& s : noise) s = dist(rng);
-    run_control("Broadband White Noise (6s)", noise);
+    run_control("Broadband White Noise (6s)", noise, true);
   }
   {
     AnnotatedTrack drums_only{"Drums Only", "Techno", 126.0, 0, MusicalMode::major, 440.0,
                               {{0, MusicalMode::major, 16}}, 1, true, false};
-    run_control("Percussion Only (126 BPM, no harmony)", render_track(drums_only, 77).mono);
+    run_control("Percussion Only (126 BPM, no harmony)", render_track(drums_only, 77).mono, false, 126.0);
   }
 
-  // Exit non-zero if baseline quality gates fail.
+  // Exit non-zero if corpus, transition, or negative-control quality gates fail.
   const bool pass = (tempo_ok >= 10) && (octave_errors <= 1) && (key_camelot_compat >= 10) &&
-                    ((chord_acc_sum / corpus.size()) >= 75.0);
+                    ((chord_acc_sum / corpus.size()) >= 75.0) &&
+                    (transitions_bpm_ok == 5) && (transitions_key_exact >= 3) &&
+                    (transitions_key_compat == 5) && clashing_fade_uncertain && controls_ok;
   return pass ? 0 : 1;
 }

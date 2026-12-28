@@ -86,7 +86,7 @@ TrackAnalysisResult analyze_music_file(const std::filesystem::path& path,
   std::vector<float> mono;
 
   std::unique_ptr<MusicalIntelligenceEngine> engine;
-  if (metadata.sample_rate >= 12000 && metadata.sample_rate <= 192000) {
+  if (metadata.sample_rate >= 8000 && metadata.sample_rate <= 192000) {
     engine = std::make_unique<MusicalIntelligenceEngine>(metadata.sample_rate, true);
   }
 
@@ -163,6 +163,8 @@ TrackAnalysisResult analyze_music_file(const std::filesystem::path& path,
                                   std::move(buckets), std::move(best_spectrum));
   }
 
+  // Low-sample-rate (< 12 kHz) or extreme-rate input: tonal HPCP analysis is unsupported,
+  // but supported tempo & beat tracking must still be preserved rather than dropped.
   TrackAnalysisResult fallback;
   fallback.format = metadata.format;
   fallback.sample_rate = metadata.sample_rate;
@@ -172,6 +174,24 @@ TrackAnalysisResult analyze_music_file(const std::filesystem::path& path,
       ? static_cast<double>(total_decoded) / static_cast<double>(metadata.sample_rate) : 0.0;
   fallback.waveform = std::move(buckets);
   fallback.spectrum = std::move(best_spectrum);
+  fallback.track_key.uncertainty = UncertaintyLevel::unknown;
+  try {
+    std::vector<std::uint64_t> beats;
+    const auto tempo = replay_file(
+        path, {},
+        [&beats](const ReplayBeat& b) {
+          if (beats.size() < 65536) beats.push_back(b.frame);
+        },
+        cancel);
+    if (tempo.bpm && std::isfinite(*tempo.bpm) && *tempo.bpm > 0.0f) {
+      fallback.bpm = *tempo.bpm;
+      fallback.tempo_uncertainty =
+          beats.size() >= 8 ? UncertaintyLevel::confident : UncertaintyLevel::provisional;
+    }
+    fallback.beat_frames = std::move(beats);
+  } catch (...) {
+    // Preserve decoded metadata & waveform if tempo tracker does not support this rate.
+  }
   return fallback;
 }
 }
