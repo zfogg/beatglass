@@ -1,8 +1,10 @@
 #include "analysis_presentation.hpp"
+#include "beatglass/capture/file_reader.hpp"
 #include "beatglass/core/harmony.hpp"
 #include "beatglass/core/track_analysis_codec.hpp"
 #include "live_presentation.hpp"
 #include "playback_session_bridge.hpp"
+#include "platform/audio_backends.hpp"
 #include "visualization_presentation_bridge.hpp"
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
 #include "analysis_job_bridge.hpp"
@@ -16,9 +18,14 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 class LivePresentationTest : public QObject {
   Q_OBJECT
@@ -698,6 +705,289 @@ private slots:
     QVERIFY(!playback.seek(0, playback.epoch()));
     QCOMPARE(playback.source(), trackB);
     QCOMPARE(playback.currentFrame(), chordFrame);
+  }
+
+  void playbackSessionBridgeStreamsExactPostSeekSamplesAcrossDifferentFormats() {
+    struct RecordedStream {
+      int device_id{-1};
+      std::uint32_t sample_rate{0};
+      std::uint16_t channels{0};
+      std::size_t max_samples{0};
+      std::vector<float> samples;
+      bool closed{false};
+      int pause_count{0};
+      int resume_count{0};
+    };
+    struct RecordingSinkState {
+      std::mutex mutex;
+      std::condition_variable cv;
+      std::vector<RecordedStream> streams;
+
+      bool waitForSamples(std::size_t streamIndex, std::size_t expectedCount, int timeoutMs = 5000) {
+        std::unique_lock<std::mutex> lk(mutex);
+        return cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] {
+          return streamIndex < streams.size() && streams[streamIndex].samples.size() >= expectedCount;
+        });
+      }
+      std::size_t streamCount() {
+        std::lock_guard<std::mutex> lk(mutex);
+        return streams.size();
+      }
+      RecordedStream snapshot(std::size_t streamIndex) {
+        std::lock_guard<std::mutex> lk(mutex);
+        return streams.at(streamIndex);
+      }
+    };
+    class RecordingPlaybackDriver final : public beatglass::platform::PlaybackDriver {
+    public:
+      explicit RecordingPlaybackDriver(std::shared_ptr<RecordingSinkState> state)
+          : state_(std::move(state)) {}
+      ~RecordingPlaybackDriver() override { close(); }
+      std::string backend_name() const override { return open_ ? "TestRecordingSink" : std::string{}; }
+      bool open(int device_id, std::uint32_t rate, std::uint16_t channels,
+                std::size_t max_samples, std::string&) override {
+        close();
+        std::lock_guard<std::mutex> lk(state_->mutex);
+        stream_index_ = state_->streams.size();
+        state_->streams.push_back(RecordedStream{device_id, rate, channels, max_samples, {}, false, 0, 0});
+        open_ = true;
+        state_->cv.notify_all();
+        return true;
+      }
+      bool write(std::span<const float> samples) noexcept override {
+        if (!open_) return false;
+        std::lock_guard<std::mutex> lk(state_->mutex);
+        auto& s = state_->streams[stream_index_];
+        s.samples.insert(s.samples.end(), samples.begin(), samples.end());
+        state_->cv.notify_all();
+        return true;
+      }
+      bool pause() noexcept override {
+        if (!open_) return false;
+        std::lock_guard<std::mutex> lk(state_->mutex);
+        ++state_->streams[stream_index_].pause_count;
+        return true;
+      }
+      bool resume() noexcept override {
+        if (!open_) return false;
+        std::lock_guard<std::mutex> lk(state_->mutex);
+        ++state_->streams[stream_index_].resume_count;
+        return true;
+      }
+      void close() noexcept override {
+        if (!open_) return;
+        std::lock_guard<std::mutex> lk(state_->mutex);
+        state_->streams[stream_index_].closed = true;
+        open_ = false;
+        state_->cv.notify_all();
+      }
+      bool is_open() const noexcept override { return open_; }
+
+    private:
+      std::shared_ptr<RecordingSinkState> state_;
+      std::size_t stream_index_{0};
+      bool open_{false};
+    };
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // File 1: 44100 Hz, 2-channel stereo, 32-bit IEEE float WAV (all samples negative).
+    const QString file1Path = dir.filePath(QStringLiteral("format-one-44k-stereo.wav"));
+    constexpr std::uint32_t rate1 = 44100;
+    constexpr std::uint16_t ch1 = 2;
+    constexpr std::uint32_t frames1 = 2048;
+    std::vector<float> expectedFile1;
+    expectedFile1.reserve(frames1 * ch1);
+    for (std::uint32_t f = 0; f < frames1; ++f) {
+      expectedFile1.push_back(-0.75f + 0.0001f * static_cast<float>(f));
+      expectedFile1.push_back(-0.25f - 0.0001f * static_cast<float>(f));
+    }
+    {
+      std::ofstream out(file1Path.toStdString(), std::ios::binary);
+      QVERIFY(static_cast<bool>(out));
+      auto u16le = [&](std::uint16_t v) {
+        char b[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
+        out.write(b, 2);
+      };
+      auto u32le = [&](std::uint32_t v) {
+        char b[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
+                     static_cast<char>((v >> 16) & 0xFF), static_cast<char>((v >> 24) & 0xFF)};
+        out.write(b, 4);
+      };
+      const std::uint32_t dataBytes = frames1 * ch1 * 4U;
+      out.write("RIFF", 4);
+      u32le(36U + dataBytes);
+      out.write("WAVEfmt ", 8);
+      u32le(16U);
+      u16le(3U);  // WAVE_FORMAT_IEEE_FLOAT
+      u16le(ch1);
+      u32le(rate1);
+      u32le(rate1 * ch1 * 4U);
+      u16le(static_cast<std::uint16_t>(ch1 * 4U));
+      u16le(32U);
+      out.write("data", 4);
+      u32le(dataBytes);
+      for (float sample : expectedFile1) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &sample, sizeof(bits));
+        u32le(bits);
+      }
+      QVERIFY(static_cast<bool>(out));
+    }
+
+    // File 2: 22050 Hz, 1-channel mono, 16-bit big-endian PCM AIFF (distinct container, codec, SR, channels).
+    // Pre-seek frames [0, 1200) are negative; post-seek frames [1200, 3000) are strictly positive unique ramps.
+    const QString file2Path = dir.filePath(QStringLiteral("format-two-22k-mono.aiff"));
+    constexpr std::uint32_t rate2 = 22050;
+    constexpr std::uint16_t ch2 = 1;
+    constexpr std::uint32_t frames2 = 3000;
+    constexpr std::uint64_t seekFrame1 = 1200;
+    constexpr std::uint64_t seekFrame2 = 2100;
+    {
+      std::ofstream out(file2Path.toStdString(), std::ios::binary);
+      QVERIFY(static_cast<bool>(out));
+      auto u16be = [&](std::uint16_t v) {
+        char b[2] = {static_cast<char>((v >> 8) & 0xFF), static_cast<char>(v & 0xFF)};
+        out.write(b, 2);
+      };
+      auto u32be = [&](std::uint32_t v) {
+        char b[4] = {static_cast<char>((v >> 24) & 0xFF), static_cast<char>((v >> 16) & 0xFF),
+                     static_cast<char>((v >> 8) & 0xFF), static_cast<char>(v & 0xFF)};
+        out.write(b, 4);
+      };
+      auto writeIeee80 = [&](std::uint32_t sr) {
+        std::uint16_t exp = 16383U + 31U;
+        std::uint32_t mant = sr;
+        while ((mant & 0x80000000U) == 0U) {
+          mant <<= 1;
+          --exp;
+        }
+        u16be(exp);
+        u32be(mant);
+        u32be(0U);
+      };
+      const std::uint32_t pcmBytes = frames2 * ch2 * 2U;
+      const std::uint32_t ssndChunkDataSize = 8U + pcmBytes;
+      const std::uint32_t formSize = 4U + (8U + 18U) + (8U + ssndChunkDataSize);
+      out.write("FORM", 4);
+      u32be(formSize);
+      out.write("AIFF", 4);
+      out.write("COMM", 4);
+      u32be(18U);
+      u16be(ch2);
+      u32be(frames2);
+      u16be(16U);
+      writeIeee80(rate2);
+      out.write("SSND", 4);
+      u32be(ssndChunkDataSize);
+      u32be(0U);
+      u32be(0U);
+      for (std::uint32_t f = 0; f < frames2; ++f) {
+        const std::int16_t pcm = f < seekFrame1
+            ? static_cast<std::int16_t>(-16000 + static_cast<int>(f) * 8)
+            : static_cast<std::int16_t>(4000 + static_cast<int>(f - seekFrame1) * 12);
+        u16be(static_cast<std::uint16_t>(pcm));
+      }
+      QVERIFY(static_cast<bool>(out));
+    }
+
+    // Reference-decode File 2 from both seek positions to assert exact sink sample fidelity.
+    auto readReferenceFrom = [](const QString& path, std::uint64_t startFrame) {
+      beatglass::FileReader ref(path.toStdString(), 100);
+      ref.seek(startFrame, 101);
+      std::vector<float> out;
+      std::vector<float> buf(512);
+      while (true) {
+        const auto res = ref.read(buf);
+        if (res.status != beatglass::FileReadStatus::data) break;
+        out.insert(out.end(), res.block.samples.begin(), res.block.samples.end());
+      }
+      return out;
+    };
+    const std::vector<float> expectedPostSeek1 = readReferenceFrom(file2Path, seekFrame1);
+    const std::vector<float> expectedPostSeek2 = readReferenceFrom(file2Path, seekFrame2);
+    QCOMPARE(expectedPostSeek1.size(), static_cast<std::size_t>(frames2 - seekFrame1));
+    QCOMPARE(expectedPostSeek2.size(), static_cast<std::size_t>(frames2 - seekFrame2));
+    QVERIFY(expectedPostSeek1.front() > 0.10f);
+    QVERIFY(expectedPostSeek2.front() > expectedPostSeek1.front());
+
+    auto sinkState = std::make_shared<RecordingSinkState>();
+    PlaybackSessionBridge bridge(nullptr, [sinkState]() -> std::unique_ptr<beatglass::platform::PlaybackDriver> {
+      return std::make_unique<RecordingPlaybackDriver>(sinkState);
+    });
+
+    const QUrl url1 = QUrl::fromLocalFile(file1Path);
+    const QUrl url2 = QUrl::fromLocalFile(file2Path);
+
+    // 1. Open and start native playback on File 1 (44100 Hz stereo WAV).
+    QVERIFY(bridge.openSource(url1, 1));
+    QVERIFY(bridge.startNative(1, 44100, 2, 512));
+    QVERIFY(bridge.nativeRunning());
+    QCOMPARE(bridge.nativeSampleRate(), static_cast<int>(rate1));
+    QCOMPARE(bridge.nativeChannels(), static_cast<int>(ch1));
+    QVERIFY(sinkState->waitForSamples(0, expectedFile1.size()));
+    {
+      const auto s0 = sinkState->snapshot(0);
+      QCOMPARE(s0.sample_rate, rate1);
+      QCOMPARE(s0.channels, ch1);
+      QCOMPARE(s0.samples.size(), expectedFile1.size());
+      for (std::size_t i = 0; i < expectedFile1.size(); ++i) {
+        QCOMPARE(s0.samples[i], expectedFile1[i]);
+      }
+    }
+
+    // 2. Replace active source with File 2 (22050 Hz mono AIFF) and seek to seekFrame1.
+    QVERIFY(bridge.replaceSource(url2, bridge.epoch() + 1));
+    const std::size_t postSeekStream1Index = sinkState->streamCount();
+    QVERIFY(bridge.seek(seekFrame1, bridge.epoch() + 1));
+    QCOMPARE(bridge.source(), url2);
+    QVERIFY(bridge.nativeRunning());
+    QVERIFY(bridge.nativeError().isEmpty());
+    QCOMPARE(bridge.nativeSampleRate(), static_cast<int>(rate2));
+    QCOMPARE(bridge.nativeChannels(), static_cast<int>(ch2));
+
+    QVERIFY(sinkState->waitForSamples(postSeekStream1Index, expectedPostSeek1.size()));
+    {
+      // All prior streams (including File 1's stream 0) MUST be closed.
+      for (std::size_t i = 0; i < postSeekStream1Index; ++i) {
+        QVERIFY(sinkState->snapshot(i).closed);
+      }
+      const auto postSeek1 = sinkState->snapshot(postSeekStream1Index);
+      QCOMPARE(postSeek1.sample_rate, rate2);
+      QCOMPARE(postSeek1.channels, ch2);
+      QCOMPARE(postSeek1.samples.size(), expectedPostSeek1.size());
+      for (std::size_t i = 0; i < expectedPostSeek1.size(); ++i) {
+        QCOMPARE(postSeek1.samples[i], expectedPostSeek1[i]);
+      }
+    }
+
+    // 3. Pause, then seek to seekFrame2 on File 2; verify resumed sink receives exact second post-seek slice.
+    QVERIFY(bridge.pause());
+    QCOMPARE(bridge.state(), QStringLiteral("Paused"));
+    const std::size_t postSeekStream2Index = sinkState->streamCount();
+    QVERIFY(bridge.seek(seekFrame2, bridge.epoch() + 1));
+    QCOMPARE(bridge.state(), QStringLiteral("Playing"));
+    QVERIFY(bridge.nativeRunning());
+    QVERIFY(sinkState->waitForSamples(postSeekStream2Index, expectedPostSeek2.size()));
+    {
+      QVERIFY(sinkState->snapshot(postSeekStream1Index).closed);
+      const auto postSeek2 = sinkState->snapshot(postSeekStream2Index);
+      QCOMPARE(postSeek2.sample_rate, rate2);
+      QCOMPARE(postSeek2.channels, ch2);
+      QCOMPARE(postSeek2.samples.size(), expectedPostSeek2.size());
+      for (std::size_t i = 0; i < expectedPostSeek2.size(); ++i) {
+        QCOMPARE(postSeek2.samples[i], expectedPostSeek2[i]);
+      }
+    }
+
+    // 4. Stop cleanly closes the active sink and quiesces worker output.
+    bridge.stop();
+    QVERIFY(!bridge.nativeRunning());
+    QVERIFY(sinkState->snapshot(postSeekStream2Index).closed);
+    const std::size_t finalSampleCount = sinkState->snapshot(postSeekStream2Index).samples.size();
+    QTest::qWait(30);
+    QCOMPARE(sinkState->snapshot(postSeekStream2Index).samples.size(), finalSampleCount);
   }
 };
 
