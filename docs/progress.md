@@ -1,5 +1,13 @@
 # Progress and handoff
 
+## Linux platform parity increment and native Manjaro KDE Wayland checks — 2026-12-28
+
+- Fixed the Linux PipeWire capture backend (`lib/capture/pipewire/discovery.cpp`, `lib/capture/pipewire/stream_owner_linux.cpp`): explicit sink monitoring (`PW_KEY_STREAM_CAPTURE_SINK="true"` + media role/category), multi-channel interleaved F32 frame-stride validation, refcounted process-wide `pw_init`/`pw_deinit`, default-sink metadata detection, safe `find_reidentified_sink()` re-identification across server restarts, live `RegistryWatcher`, fail-closed target validation, and RT-safe `pw_stream_get_time_n` / monotonic clock anchors.
+- Added C++20 Linux playback backends for PipeWire, PulseAudio, and ALSA (`lib/capture/linux/playback/{pipewire,pulseaudio,alsa,registry}.cpp`, `src/desktop/platform/linux_playback_session.*`) and wired `PlaybackSessionBridge` on Linux with `PipeWire -> PulseAudio -> ALSA` fallback.
+- Extracted shared `LiveTempoPipeline` (`include/beatglass/core/live_tempo_pipeline.hpp`) and wired Linux `EndpointBridge` + `DjBridge` into `beatglass-desktop` (`src/desktop/main.cpp`).
+- Added Linux `OverlayController` (`src/desktop/platform/linux_overlay.*`) supporting X11 (`xcb-shape`), Wayland `zwlr_layer_shell_v1` (`LayerShellQt`), and compact control-window fallback (e.g. GNOME Wayland), wired to `Main.qml`.
+- Verified on native Manjaro Linux (`6.18.68-1-MANJARO`, PipeWire `1.6.12`, PulseAudio `17.0`, ALSA `1.2.16.1`, Qt `6.12.1`, KDE Plasma Wayland): `run_linux_native_qualification.py` exited 0 (`handoff_status: complete`), `pipewire_tests` (16/16), `linux_playback_tests` (4/4), `linux_dj_bridge_tests` (5/5), `linux_overlay_tests` (6/6 on Wayland, XCB, and offscreen), `cli_v1_codecs`, and API header coverage all passed. GNOME Wayland, native X11 WM, live clock-drift measurements, and cross-platform issue #1 exit gates remain open.
+
 ## v2 screen-map status — 2026-11-11
 
 Issue #4803 documents the current v2 boundary in [`v2-status.md`](v2-status.md).

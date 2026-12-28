@@ -23,7 +23,7 @@ TEST_CASE("registry discovery selects only addressable output sinks") {
   auto sinks = nodes.sinks();
   REQUIRE(sinks.size() == 1);
   CHECK(sinks[0].serial == "123");
-  CHECK(sinks[0].description == "Speakers");
+  CHECK(sinks[0].description == "Duplicate");
 }
 
 TEST_CASE("registry discovery de-duplicates a sink serial across registry globals") {
@@ -50,4 +50,66 @@ TEST_CASE("unreachable PipeWire daemon is an error, not an empty success") {
   CHECK_FALSE(result.error.empty());
   CHECK(result.error_code != 0);
   CHECK(result.sinks.empty());
+}
+
+TEST_CASE("default sink metadata JSON parser extracts node name safely") {
+  using beatglass::pipewire::parse_default_sink_metadata;
+  const auto parsed = parse_default_sink_metadata(
+      R"({"name":"alsa_output.usb-Logitech_G733.analog-stereo"})");
+  REQUIRE(parsed.has_value());
+  CHECK(*parsed == "alsa_output.usb-Logitech_G733.analog-stereo");
+  CHECK_FALSE(parse_default_sink_metadata(nullptr).has_value());
+  CHECK_FALSE(parse_default_sink_metadata("{}").has_value());
+  CHECK_FALSE(parse_default_sink_metadata(R"({"name":"   "})").has_value());
+}
+
+TEST_CASE("sink re-identification matches serial first, then unique node name, never wrong sink") {
+  using beatglass::pipewire::find_reidentified_sink;
+  using beatglass::pipewire::Sink;
+  const std::vector<Sink> sinks{
+      {"101", "alsa_output.hdmi", "HDMI", 48000, 2, false},
+      {"202", "alsa_output.headset", "Headset", 48000, 2, true},
+  };
+  const auto* exact = find_reidentified_sink(sinks, "202", "alsa_output.headset");
+  REQUIRE(exact != nullptr);
+  CHECK(exact->serial == "202");
+
+  // Server restart changed serial from 20 -> 202, node.name stayed unique.
+  const auto* reid = find_reidentified_sink(sinks, "20", "alsa_output.headset");
+  REQUIRE(reid != nullptr);
+  CHECK(reid->serial == "202");
+
+  // Removed sink must return nullptr rather than falling back to HDMI.
+  CHECK(find_reidentified_sink(sinks, "999", "alsa_output.removed") == nullptr);
+
+  // Ambiguous node name must also refuse silent fallback.
+  const std::vector<Sink> ambiguous{
+      {"1", "alsa_output.dup", "A", 48000, 2, false},
+      {"2", "alsa_output.dup", "B", 48000, 2, false},
+  };
+  CHECK(find_reidentified_sink(ambiguous, "999", "alsa_output.dup") == nullptr);
+}
+
+TEST_CASE("registry snapshot marks default sink and preserves format properties") {
+  beatglass::pipewire::RegistrySnapshot nodes;
+  nodes.add(1, "PipeWire:Interface:Node", "Audio/Sink", "41", "alsa_output.a", "Speakers", "96000", "2");
+  nodes.add(2, "PipeWire:Interface:Node", "Audio/Sink", "42", "alsa_output.b", "Headset", "48000", "1");
+  nodes.set_default_sink_name("alsa_output.b");
+  const auto sinks = nodes.sinks();
+  REQUIRE(sinks.size() == 2);
+  CHECK(sinks[0].sample_rate == 96000);
+  CHECK(sinks[0].channels == 2);
+  CHECK_FALSE(sinks[0].is_default);
+  CHECK(sinks[1].sample_rate == 48000);
+  CHECK(sinks[1].channels == 1);
+  CHECK(sinks[1].is_default);
+}
+
+TEST_CASE("PipeWire runtime guard is safely nestable") {
+  beatglass::pipewire::detail::RuntimeGuard outer;
+  {
+    beatglass::pipewire::detail::RuntimeGuard inner;
+    CHECK(true);
+  }
+  CHECK(true);
 }

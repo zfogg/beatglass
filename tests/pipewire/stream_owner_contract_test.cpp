@@ -68,3 +68,19 @@ TEST_CASE("stream owner treats zero error as a teardown boundary") {
   REQUIRE(owner.connect({"sink-9-reacquired", 44100, 2}, handoff));
   CHECK(owner.connected());
 }
+
+TEST_CASE("interleaved F32 chunk validator accepts multi-channel frame stride and rejects bad bounds") {
+  using beatglass::pipewire::detail::valid_interleaved_f32_chunk;
+  // Stereo (2ch): frame stride is 8 bytes, 512 frames = 4096 bytes.
+  CHECK(valid_interleaved_f32_chunk(4096, 0, 8192, 8, 2));
+  // Mono (1ch): frame stride is 4 bytes.
+  CHECK(valid_interleaved_f32_chunk(2048, 0, 4096, 4, 1));
+  // Stereo buffer claiming 4-byte stride is rejected.
+  CHECK_FALSE(valid_interleaved_f32_chunk(4096, 0, 8192, 4, 2));
+  // Partial stereo frame (not divisible by 8 bytes) is rejected.
+  CHECK_FALSE(valid_interleaved_f32_chunk(4092, 0, 8192, 8, 2));
+  // Out-of-bounds offset + size is rejected.
+  CHECK_FALSE(valid_interleaved_f32_chunk(4096, 4096, 6000, 8, 2));
+  // Unaligned offset is rejected.
+  CHECK_FALSE(valid_interleaved_f32_chunk(4096, 2, 8192, 8, 2));
+}

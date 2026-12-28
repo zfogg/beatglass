@@ -7,6 +7,8 @@
 #include <memory>
 #ifdef _WIN32
 #include "platform/windows_playback_session.hpp"
+#elif defined(__linux__)
+#include "platform/linux_playback_session.hpp"
 #endif
 /** GUI-thread control bridge for the core playback seek/session contract. */
 class PlaybackSessionBridge final : public QObject {
@@ -60,5 +62,7 @@ private:
   qulonglong native_epoch_{}; int native_rate_{}, native_channels_{}, native_max_samples_{};
 #ifdef _WIN32
   std::unique_ptr<beatglass::windows::WindowsPlaybackSession> native_;
+#elif defined(__linux__)
+  std::unique_ptr<beatglass::linux_platform::LinuxPlaybackSession> native_;
 #endif
 };

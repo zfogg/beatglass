@@ -12,6 +12,14 @@
 #include "platform/windows_endpoint_bridge.hpp"
 #include "platform/windows_overlay.hpp"
 #endif
+#ifdef Q_OS_LINUX
+#include "platform/linux_overlay.hpp"
+#ifdef BEATGLASS_HAS_PIPEWIRE
+#include "beatglass/capture/source_lifecycle.hpp"
+#include "platform/linux_dj_bridge.hpp"
+#include "platform/linux_endpoint_bridge.hpp"
+#endif
+#endif
 #ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
 #include "analysis_job_bridge.hpp"
 #include "beatglass/library/detail/job_executor.hpp"
@@ -24,7 +32,6 @@
 #include <memory>
 #ifdef Q_OS_MACOS
 #include "platform/macos_overlay.hpp"
-#include <QSettings>
 #endif
 int main(int argc, char** argv) {
 #ifdef Q_OS_WINDOWS
@@ -40,13 +47,41 @@ int main(int argc, char** argv) {
   beatglass::library_detail::JobExecutor analysisExecutor(2); AnalysisJobBridge analysisJob(analysisExecutor);
 #endif
   CaptureMonitorBridge captureMonitor; LibraryPreferences libraryPreferences; LivePresentation livePresentation; VisualizationPresentationBridge visualization; ThemePreferences themePreferences; LibraryCatalogBridge libraryCatalog; PlaybackSessionBridge playbackSession;
+#ifdef Q_OS_LINUX
+  beatglass::linux_platform::OverlayController linuxOverlayController(
+      beatglass::linux_platform::makeOverlayNative(), nullptr,
+      std::make_unique<QSettings>(QSettings::NativeFormat, QSettings::UserScope,
+                                  QStringLiteral("Beatglass"), QStringLiteral("Beatglass")));
+#ifdef BEATGLASS_HAS_PIPEWIRE
+  beatglass::SourceEpochAllocator sourceEpochs;
+  beatglass::linux_platform::EndpointBridge endpointSelection;
+  beatglass::linux_platform::DjBridge linuxDjBridge(sourceEpochs);
+  QObject::connect(&endpointSelection, &beatglass::linux_platform::EndpointBridge::changed,
+                   &linuxDjBridge, [&endpointSelection, &linuxDjBridge] {
+                     const QString selected = endpointSelection.selectedEndpoint();
+                     if (!selected.isEmpty()) linuxDjBridge.selectEndpoint(selected);
+                   });
+  QObject::connect(&captureMonitor, &CaptureMonitorBridge::startRequested,
+                   &linuxDjBridge, &beatglass::linux_platform::DjBridge::start);
+  QObject::connect(&captureMonitor, &CaptureMonitorBridge::stopRequested,
+                   &linuxDjBridge, &beatglass::linux_platform::DjBridge::stop);
+  QObject::connect(&linuxDjBridge, &beatglass::linux_platform::DjBridge::presentationUpdate,
+                   &livePresentation, &LivePresentation::apply);
+  QObject::connect(&linuxDjBridge, &beatglass::linux_platform::DjBridge::stateChanged,
+                   &captureMonitor, [&captureMonitor, &linuxDjBridge] {
+                     captureMonitor.syncStatus(linuxDjBridge.status());
+                   });
+  endpointSelection.refresh();
+  endpointSelection.startWatching();
+#endif
+#endif
 #ifdef Q_OS_MACOS
   beatglass::macos::OverlayController macOverlayController(
       beatglass::macos::makeOverlayNative(), nullptr,
       std::make_unique<QSettings>(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("Beatglass"), QStringLiteral("Beatglass")));
 #endif
   QQmlApplicationEngine engine;
-#ifdef Q_OS_WINDOWS
+#if defined(Q_OS_WINDOWS) || (defined(Q_OS_LINUX) && defined(BEATGLASS_HAS_PIPEWIRE))
   engine.rootContext()->setContextProperty("endpointSelection", &endpointSelection);
 #endif
   engine.rootContext()->setContextProperty("metadata", &metadata);
@@ -64,6 +99,9 @@ int main(int argc, char** argv) {
   engine.rootContext()->setContextProperty("storageRecovery", &storageRecovery);
 #ifdef Q_OS_MACOS
   engine.rootContext()->setContextProperty("macOverlayController", &macOverlayController);
+#endif
+#ifdef Q_OS_LINUX
+  engine.rootContext()->setContextProperty("linuxOverlayController", &linuxOverlayController);
 #endif
   engine.load(QUrl("qrc:/Main.qml")); if (engine.rootObjects().isEmpty()) return 1;
 #ifdef Q_OS_WINDOWS

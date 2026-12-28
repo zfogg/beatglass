@@ -6,11 +6,10 @@ import platform
 import subprocess
 import sys
 import tempfile
-import sys
-sys.path.insert(0, str(Path(__file__).parent))
-from manifest_contract import audio_sink_count, inventory_digest, validate_inventory_shape
 from datetime import datetime, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+from manifest_contract import audio_sink_count, inventory_digest, validate_inventory_shape
 
 if platform.system() != "Linux":
     print("PipeWire manifest capture pending: run on Linux")
@@ -29,6 +28,25 @@ except json.JSONDecodeError as exc:
     raise SystemExit(f"pw-dump returned invalid JSON: {exc}")
 if not isinstance(inventory, list):
     raise SystemExit("pw-dump returned a non-list inventory")
+# Retain PipeWire objects that carry info.props (metadata/profiler entries omit
+# info.props in live pw-dump output) and normalize integer object.serial values
+# to strings to match the canonical manifest schema.
+normalized = []
+for item in inventory:
+    if not isinstance(item, dict):
+        continue
+    info = item.get("info")
+    if not isinstance(info, dict) or not isinstance(info.get("props"), dict):
+        continue
+    entry = dict(item)
+    info_copy = dict(info)
+    props_copy = dict(info["props"])
+    if isinstance(props_copy.get("object.serial"), int) and not isinstance(props_copy["object.serial"], bool):
+        props_copy["object.serial"] = str(props_copy["object.serial"])
+    info_copy["props"] = props_copy
+    entry["info"] = info_copy
+    normalized.append(entry)
+inventory = normalized
 shape_error = validate_inventory_shape(inventory)
 if shape_error:
     raise SystemExit(f"pw-dump returned invalid inventory: {shape_error}")
