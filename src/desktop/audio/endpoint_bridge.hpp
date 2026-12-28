@@ -3,12 +3,13 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <atomic>
 #include <functional>
 #include <memory>
 
 namespace beatglass::desktop {
 /** Shared GUI-thread output-endpoint snapshot bridge across all platforms.
- * Delegates OS discovery and hotplug watching to `beatglass::platform` factories
+ * Delegates OS discovery and hotplug watching to ``beatglass::platform`` factories
  * compiled for the target OS by CMake; no audio callbacks run on this thread. */
 class EndpointBridge final : public QObject {
   Q_OBJECT
@@ -48,19 +49,24 @@ signals:
   void changed();
 
 private:
+  struct WatchState {
+    std::atomic<bool> alive{true};
+    std::atomic<bool> refresh_queued{false};
+  };
+
   void updateStatus();
 
   DiscoveryFn discovery_;
   WatcherFactory watcher_factory_;
   beatglass::platform::EndpointSnapshot snapshot_;
   std::unique_ptr<beatglass::platform::EndpointWatcher> watcher_;
+  std::shared_ptr<WatchState> watch_state_{std::make_shared<WatchState>()};
   QVariantList endpoints_;
   QString selected_;
   std::string selected_persistent_name_;
   std::uint32_t selected_rate_{48000};
   std::uint32_t selected_channels_{2};
   bool selection_lost_{false};
-  bool refresh_pending_{false};
   QString error_;
   QString status_{QStringLiteral("Stopped")};
 };

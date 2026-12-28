@@ -40,9 +40,14 @@ bool PlaybackSessionBridge::replaceSource(const QUrl& source, qulonglong epoch) 
 
 bool PlaybackSessionBridge::pause() {
   const bool ok = session_.pause();
-  if (ok && native_) native_->pause();
-  if (ok) { emit stateChanged(); emit changed(); }
-  return ok;
+  if (!ok) return false;
+  if (native_running_ && native_ && !native_->pause()) {
+    (void)session_.resume();
+    return false;
+  }
+  emit stateChanged();
+  emit changed();
+  return true;
 }
 
 void PlaybackSessionBridge::stop() {
@@ -118,7 +123,12 @@ bool PlaybackSessionBridge::retryNative() {
 
 bool PlaybackSessionBridge::resume() {
   const bool ok = session_.resume();
-  if (ok && native_ && !native_->resume()) return false;
-  if (ok) { emit stateChanged(); emit changed(); }
-  return ok;
+  if (!ok) return false;
+  if (native_running_ && native_ && !native_->resume()) {
+    (void)session_.pause();
+    return false;
+  }
+  emit stateChanged();
+  emit changed();
+  return true;
 }

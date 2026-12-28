@@ -28,6 +28,10 @@ bool PlatformPlaybackSession::start_device(int device_id, std::uint32_t rate,
     error = "Invalid native playback format";
     return false;
   }
+  if (max_samples > 4096) {
+    error = "Playback block exceeds bounded queue capacity";
+    return false;
+  }
   stop();
   auto driver = driver_factory_ ? driver_factory_() : nullptr;
   if (!driver) {
@@ -48,13 +52,19 @@ bool PlatformPlaybackSession::start_device(int device_id, std::uint32_t rate,
 
 bool PlatformPlaybackSession::pause() noexcept {
   if (!session_.pause()) return false;
-  if (driver_ && driver_->is_open()) return driver_->pause();
+  if (driver_ && driver_->is_open() && !driver_->pause()) {
+    (void)session_.resume();
+    return false;
+  }
   return true;
 }
 
 bool PlatformPlaybackSession::resume() noexcept {
   if (!session_.resume()) return false;
-  if (driver_ && driver_->is_open()) return driver_->resume();
+  if (driver_ && driver_->is_open() && !driver_->resume()) {
+    (void)session_.pause();
+    return false;
+  }
   return true;
 }
 

@@ -8,7 +8,11 @@ master_doc = "index"
 extensions = ["hawkmoth", "hawkmoth.ext.javadoc", "myst_parser"]
 hawkmoth_root = str(Path(__file__).resolve().parents[2])
 hawkmoth_compiler = "clang++-20"
-hawkmoth_clang_cpp = ["-std=c++20", "-I" + str(Path(hawkmoth_root) / "include")]
+hawkmoth_clang_cpp = [
+    "-std=c++20",
+    "-I" + str(Path(hawkmoth_root) / "include"),
+    "-I" + str(Path(hawkmoth_root) / "src" / "desktop"),
+]
 hawkmoth_clang_cpp += shlex.split(subprocess.check_output(["pkg-config", "--cflags", "Qt6Core"], text=True))
 html_theme = "alabaster"
 copyright = f"Zachary Fogg {datetime.now().year}"

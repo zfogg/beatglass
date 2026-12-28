@@ -3,7 +3,7 @@
 #include <ctime>
 
 namespace beatglass::platform::unix_clock {
-/** Read POSIX `CLOCK_MONOTONIC` in nanoseconds; sets `valid` false if the clock query fails. */
+/** Read POSIX ``CLOCK_MONOTONIC`` in nanoseconds; sets ``valid`` false if the clock query fails. */
 inline std::uint64_t monotonic_time_ns(bool& valid) noexcept {
   timespec ts{};
   if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0) {

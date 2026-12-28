@@ -20,7 +20,14 @@ public:
   }
 
   bool apply(QQuickWindow* window, bool clickThrough, QScreen*, const QRect&) override {
-    return inner_ && inner_->apply(window, clickThrough);
+    if (!inner_ || !window) return false;
+    if (window->color() != Qt::transparent) window->setColor(Qt::transparent);
+    auto flags = window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
+                 Qt::Tool | Qt::WindowDoesNotAcceptFocus;
+    flags.setFlag(Qt::WindowTransparentForInput, false);
+    if (window->flags() != flags) window->setFlags(flags);
+    if (!window->handle()) window->create();
+    return inner_->apply(window, clickThrough);
   }
 
   void reset() noexcept override {

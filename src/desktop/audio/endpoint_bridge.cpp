@@ -1,6 +1,5 @@
 #include "audio/endpoint_bridge.hpp"
 #include <QMetaObject>
-#include <QPointer>
 #include <QVariantMap>
 #include <chrono>
 #include <utility>
@@ -21,7 +20,10 @@ EndpointBridge::EndpointBridge(QObject* parent,
                                return beatglass::platform::make_endpoint_watcher();
                              }}) {}
 
-EndpointBridge::~EndpointBridge() { stopWatching(); }
+EndpointBridge::~EndpointBridge() {
+  if (watch_state_) watch_state_->alive.store(false, std::memory_order_release);
+  stopWatching();
+}
 
 void EndpointBridge::updateStatus() {
   if (!error_.isEmpty()) {
@@ -36,7 +38,6 @@ void EndpointBridge::updateStatus() {
 }
 
 void EndpointBridge::refresh() {
-  refresh_pending_ = false;
   const auto previous = selected_;
   const auto previous_persistent = selected_persistent_name_;
   snapshot_ = discovery_ ? discovery_() : beatglass::platform::EndpointSnapshot{};
@@ -124,15 +125,20 @@ bool EndpointBridge::startWatching() {
   }
   if (!watcher_) return false;
   if (watcher_->running()) return true;
-  QPointer<EndpointBridge> self(this);
-  return watcher_->start([self] {
-    if (!self) return;
+  auto state = watch_state_;
+  auto* target = this;
+  return watcher_->start([state, target] {
+    if (!state->alive.load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!state->refresh_queued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+      return;
+    }
     QMetaObject::invokeMethod(
-        self.data(),
-        [self] {
-          if (!self || self->refresh_pending_) return;
-          self->refresh_pending_ = true;
-          QMetaObject::invokeMethod(self.data(), &EndpointBridge::refresh, Qt::QueuedConnection);
+        target,
+        [state, target] {
+          state->refresh_queued.store(false, std::memory_order_release);
+          if (!state->alive.load(std::memory_order_acquire)) return;
+          target->refresh();
         },
         Qt::QueuedConnection);
   });

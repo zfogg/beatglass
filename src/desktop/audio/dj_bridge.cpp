@@ -34,6 +34,7 @@ void DjBridge::start() {
     ++request_generation_;
     have_status_ = false;
   }
+  status_ = QStringLiteral("Starting");
   wake_.notify_one();
   emit stateChanged();
 }
@@ -47,6 +48,7 @@ void DjBridge::stop() {
     if (pending_ && pending_->snapshot) pending_.reset();
     ++request_generation_;
   }
+  status_ = QStringLiteral("Stopped");
   wake_.notify_one();
   emit stateChanged();
 }
@@ -55,6 +57,7 @@ void DjBridge::selectEndpoint(const QString& id) {
   if (id.isEmpty()) return;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (selected_endpoint_ == id) return;
     pending_endpoint_ = id.toStdString();
     selected_endpoint_ = id;
     reset_pending_ = true;
@@ -114,6 +117,9 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
   std::uint32_t active_channels = 2;
   bool streaming = false;
   auto next_probe = std::chrono::steady_clock::time_point{};
+  std::string current_status = "Stopped";
+  std::string last_published_status;
+  std::uint64_t last_published_generation = 0;
 
   auto publish_update = [&](std::uint64_t generation, bool still_requested) {
     if (auto update = pipeline.take_update()) {
@@ -121,6 +127,17 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
       if (!update->snapshot || (still_requested && generation == request_generation_)) {
         pending_ = std::move(update);
       }
+    }
+  };
+
+  auto publish_status = [&](std::uint64_t generation, const std::string& next) {
+    if (next == last_published_status && generation == last_published_generation) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (generation == request_generation_) {
+      pending_status_ = next;
+      have_status_ = true;
+      last_published_status = next;
+      last_published_generation = generation;
     }
   };
 
@@ -147,6 +164,7 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
       reset_pending_ = false;
       generation = request_generation_;
       endpoint_change = std::move(pending_endpoint_);
+      pending_endpoint_.reset();
     }
     if (quitting) break;
 
@@ -159,32 +177,32 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
     if (reset || !requested) {
       if (streaming || !active_id.empty()) stop_stream(generation);
       if (!requested) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (generation == request_generation_) {
-          pending_status_ = "Stopped";
-          have_status_ = true;
-        }
+        current_status = "Stopped";
+        publish_status(generation, current_status);
         continue;
       }
+      current_status = "Starting";
       next_probe = {};
     }
 
-    std::string status_text = "Starting";
     const auto now = std::chrono::steady_clock::now();
     const auto now_ns = LiveTempoPipeline<>::now_ns();
 
     if (!backend) {
-      status_text = "Capture backend unavailable";
+      current_status = "Capture backend unavailable";
     } else {
       if (streaming) {
         const auto st = backend->poll_status();
         if (st.requires_reacquisition()) {
           stop_stream(generation);
-          status_text = "Reacquiring";
+          current_status = "Reacquiring";
           next_probe = now + std::chrono::milliseconds(500);
         } else {
+          // Drain all queued capture blocks (bounded to prevent spinning against a synthetic producer)
+          // so low-latency graphs (e.g. 64-frame PipeWire quantum @ 48-96 kHz) never overflow the FIFO.
+          constexpr unsigned kMaxBlocksPerTick = 256;
           beatglass::platform::CapturedPcmBlock block{};
-          for (unsigned i = 0; i < 16 && backend->pop(block); ++i) {
+          for (unsigned i = 0; i < kMaxBlocksPerTick && backend->pop(block); ++i) {
             LiveCaptureChunk chunk;
             chunk.epoch = block.epoch;
             chunk.first_frame = block.first_frame;
@@ -196,7 +214,7 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
             chunk.samples = std::span<const float>(block.samples, block.sample_count);
             if (!pipeline.ingest(chunk, now_ns)) {
               stop_stream(generation);
-              status_text = "Error";
+              current_status = "Error";
               next_probe = now + std::chrono::seconds(1);
               break;
             }
@@ -204,7 +222,7 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
           if (streaming) {
             pipeline.check_staleness(now_ns);
             publish_update(generation, true);
-            status_text = "Monitoring";
+            current_status = "Monitoring";
           }
         }
       }
@@ -213,9 +231,9 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
         next_probe = now + std::chrono::seconds(1);
         const auto snap = discovery();
         if (!snap.error.empty()) {
-          status_text = "Error: " + snap.error;
+          current_status = "Error: " + snap.error;
         } else if (snap.endpoints.empty()) {
-          status_text = "Waiting for output device";
+          current_status = "Waiting for output device";
         } else {
           const beatglass::platform::EndpointInfo* target = nullptr;
           if (!requested_id.empty()) {
@@ -232,11 +250,11 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
           }
 
           if (!target) {
-            status_text = "Reacquiring";
+            current_status = "Reacquiring";
           } else {
             const auto epoch = epochs_.next();
             if (!epoch) {
-              status_text = "Capture epoch exhausted";
+              current_status = "Capture epoch exhausted";
             } else {
               active_rate = target->sample_rate ? target->sample_rate : 48000;
               active_channels = target->channels ? target->channels : 2;
@@ -244,9 +262,9 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
                 streaming = true;
                 active_id = target->id;
                 active_persistent_name = target->persistent_name;
-                status_text = "Monitoring";
+                current_status = "Monitoring";
               } else {
-                status_text = "Error";
+                current_status = "Error";
               }
             }
           }
@@ -254,15 +272,9 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
       }
     }
 
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (generation == request_generation_) {
-        pending_status_ = std::move(status_text);
-        have_status_ = true;
-      }
-    }
+    publish_status(generation, current_status);
   }
 
-  stop_stream(request_generation_);
+  if (streaming && backend) backend->stop();
 }
 } // namespace beatglass::desktop

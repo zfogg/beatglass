@@ -13,6 +13,8 @@ bool WaveOutPlayback::open_device(UINT device_id, std::uint32_t rate, std::uint1
 }
 bool WaveOutPlayback::submit(std::span<const float> samples) noexcept { if(!handle_||samples.empty()||samples.size()>max_samples_)return false; Buffer* chosen=nullptr; for(auto& b:buffers_){bool expected=true;if(b.free.compare_exchange_strong(expected,false,std::memory_order_acq_rel)){chosen=&b;break;}} if(!chosen)return false; for(std::size_t i=0;i<samples.size();++i){const auto v=std::clamp(samples[i],-1.0f,1.0f);chosen->pcm[i]=static_cast<short>(v*32767.0f);} chosen->header.dwBufferLength=static_cast<DWORD>(samples.size()*sizeof(short)); if(waveOutWrite(handle_,&chosen->header,sizeof(chosen->header))!=MMSYSERR_NOERROR){chosen->free.store(true,std::memory_order_release);return false;} return true; }
 bool WaveOutPlayback::render_queue(PlaybackPcmQueue& queue, std::span<float> storage) noexcept { AudioBlock block{}; if(!queue.pop(storage,block)) return false; return submit(block.samples); }
+bool WaveOutPlayback::pause() noexcept { return handle_ && waveOutPause(handle_) == MMSYSERR_NOERROR; }
+bool WaveOutPlayback::resume() noexcept { return handle_ && waveOutRestart(handle_) == MMSYSERR_NOERROR; }
 void WaveOutPlayback::stop() noexcept { if(!handle_)return; waveOutReset(handle_); for(auto& b:buffers_){if(b.header.dwFlags&WHDR_PREPARED)waveOutUnprepareHeader(handle_,&b.header,sizeof(b.header));b.pcm.reset();b.header={};b.free.store(true);} waveOutClose(handle_);handle_=nullptr; }
 }
 #endif

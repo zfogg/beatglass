@@ -16,8 +16,8 @@ class QWindow;
 
 namespace beatglass::desktop {
 /** Shared GUI-thread overlay controller across Linux, Windows, and macOS.
- * Owns geometry clamping, screen tracking, `QSettings` persistence, and click-through
- * escape-window invariants; delegates OS window-system details to `beatglass::platform::OverlayNative`. */
+ * Owns geometry clamping, screen tracking, ``QSettings`` persistence, and click-through
+ * escape-window invariants; delegates OS window-system details to ``beatglass::platform::OverlayNative``. */
 class OverlayController final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool clickThrough READ clickThrough NOTIFY clickThroughChanged)
@@ -32,7 +32,7 @@ class OverlayController final : public QObject {
   Q_PROPERTY(bool positioningSupported READ positioningSupported NOTIFY availableChanged)
   Q_PROPERTY(QString diagnostic READ diagnostic NOTIFY availableChanged)
 public:
-  /** Construct on the GUI thread, using `make_overlay_native()` when `native` is null. */
+  /** Construct on the GUI thread, using ``make_overlay_native()`` when ``native`` is null. */
   explicit OverlayController(std::unique_ptr<beatglass::platform::OverlayNative> native = {},
                              QObject* parent = nullptr,
                              std::unique_ptr<QSettings> settings = {});
@@ -89,6 +89,8 @@ protected:
 private:
   void setCapabilities(beatglass::platform::OverlayCapabilities next);
   void detach();
+  QScreen* resolveScreen() const;
+  void clampToScreen();
   bool applyNative();
   void saveSettings();
   void scheduleSave();
@@ -108,6 +110,8 @@ private:
   bool click_through_{false};
   bool dragging_{false};
   bool restoring_{false};
+  bool attaching_{false};
+  bool applying_native_{false};
   bool have_snapshot_{false};
   bool updating_screens_{false};
 };

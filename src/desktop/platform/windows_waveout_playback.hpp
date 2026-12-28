@@ -23,6 +23,10 @@ public:
   bool submit(std::span<const float> samples) noexcept;
   /** Drain one queued block into storage and submit it to waveOut. */
   bool render_queue(PlaybackPcmQueue& queue, std::span<float> storage) noexcept;
+  /** Pause the open waveOut device via ``waveOutPause``. */
+  bool pause() noexcept;
+  /** Resume a paused waveOut device via ``waveOutRestart``. */
+  bool resume() noexcept;
   /** Stop, reset and release the device; safe to call repeatedly. */
   void stop() noexcept;
   bool running() const noexcept { return handle_ != nullptr; }

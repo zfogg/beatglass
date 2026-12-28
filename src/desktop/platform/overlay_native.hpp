@@ -32,15 +32,15 @@ struct OverlayCapabilities {
 class OverlayNative {
 public:
   virtual ~OverlayNative() = default;
-  /** Probe the active window system / compositor capabilities for `window`. */
+  /** Probe the active window system / compositor capabilities for ``window``. */
   virtual OverlayCapabilities probe(QQuickWindow* window) = 0;
   /** Apply native window flags, placement/layer-shell hints, and input-transparency state. */
   virtual bool apply(QQuickWindow* window, bool clickThrough,
                      QScreen* screen, const QRect& geometry) = 0;
-  /** Optional native interactive drag start (returns false to fall back to `startSystemMove`). */
+  /** Optional native interactive drag start (returns false to fall back to ``startSystemMove``). */
   virtual bool beginDrag(QQuickWindow*) { return false; }
-  /** Optional drag polling step (used on platforms that track cursor coordinates directly). */
-  virtual void dragToCursor(QQuickWindow*) {}
+  /** Optional drag polling step; return false when the native drag has ended (e.g. button release). */
+  virtual bool dragToCursor(QQuickWindow*) { return false; }
   /** End any native drag state. */
   virtual void endDrag() {}
   /** Clear adapter-side state after the overlay window is hidden or destroyed. */

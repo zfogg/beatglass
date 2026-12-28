@@ -24,10 +24,12 @@ public:
     if (!window) return false;
     auto flags = window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool;
     flags.setFlag(Qt::WindowTransparentForInput, clickThrough);
-    window->setColor(Qt::transparent);
-    const bool visible = window->isVisible();
-    window->setFlags(flags);
-    if (visible && !window->isVisible()) window->show();
+    if (window->color() != Qt::transparent) window->setColor(Qt::transparent);
+    if (window->flags() != flags) {
+      const bool visible = window->isVisible();
+      window->setFlags(flags);
+      if (visible && !window->isVisible()) window->show();
+    }
     return true;
   }
 
@@ -45,13 +47,15 @@ public:
     return true;
   }
 
-  void dragToCursor(QQuickWindow* window) override {
-    if (!window) return;
+  bool dragToCursor(QQuickWindow* window) override {
+    if (!window) return false;
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return false;
     POINT cursor{};
-    if (!GetCursorPos(&cursor)) return;
+    if (!GetCursorPos(&cursor)) return false;
     SetWindowPos(reinterpret_cast<HWND>(window->winId()), nullptr,
                  window_x_ + cursor.x - cursor_x_, window_y_ + cursor.y - cursor_y_,
                  0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return true;
   }
 
 private:

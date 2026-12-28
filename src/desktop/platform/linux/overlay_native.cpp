@@ -1,9 +1,10 @@
 #include "platform/overlay_native.hpp"
 #include <QGuiApplication>
 #include <QMargins>
+#include <QPointer>
 #include <QQuickWindow>
-#include <QRegion>
 #include <QScreen>
+#include <QtGlobal>
 #include <algorithm>
 #include <cstring>
 
@@ -24,12 +25,6 @@ namespace beatglass::platform {
 namespace {
 #if defined(BEATGLASS_HAS_WAYLAND_CLIENT)
 bool probe_wayland_layer_shell_protocol() {
-  auto* wayland_app = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
-  if (!wayland_app) return false;
-  wl_display* display = wayland_app->display();
-  if (!display) return false;
-  wl_registry* registry = wl_display_get_registry(display);
-  if (!registry) return false;
   struct Probe {
     bool has_layer_shell{false};
   } probe;
@@ -41,9 +36,44 @@ bool probe_wayland_layer_shell_protocol() {
       },
       [](void*, wl_registry*, uint32_t) {},
   };
-  wl_registry_add_listener(registry, &kListener, &probe);
-  wl_display_roundtrip(display);
-  wl_registry_destroy(registry);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && QT_CONFIG(wayland)
+  auto* wayland_app = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
+  if (wayland_app) {
+    wl_display* display = wayland_app->display();
+    if (!display) return false;
+    // Use a private wl_event_queue so probing never dispatches Qt's main Wayland queue re-entrantly.
+    wl_event_queue* queue = wl_display_create_queue(display);
+    if (!queue) return false;
+    auto* wrapper = reinterpret_cast<wl_display*>(wl_proxy_create_wrapper(display));
+    if (!wrapper) {
+      wl_event_queue_destroy(queue);
+      return false;
+    }
+    wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(wrapper), queue);
+    wl_registry* registry = wl_display_get_registry(wrapper);
+    if (registry) {
+      wl_registry_add_listener(registry, &kListener, &probe);
+      wl_display_roundtrip_queue(display, queue);
+      wl_registry_destroy(registry);
+    }
+    wl_proxy_wrapper_destroy(wrapper);
+    wl_event_queue_destroy(queue);
+    return probe.has_layer_shell;
+  }
+#endif
+
+  // Fallback for Qt < 6.5 (e.g. Ubuntu 24.04 Qt 6.4.2) where QWaylandApplication is unavailable:
+  // open an isolated read-only client connection on its own display/queue.
+  wl_display* display = wl_display_connect(nullptr);
+  if (!display) return false;
+  wl_registry* registry = wl_display_get_registry(display);
+  if (registry) {
+    wl_registry_add_listener(registry, &kListener, &probe);
+    wl_display_roundtrip(display);
+    wl_registry_destroy(registry);
+  }
+  wl_display_disconnect(display);
   return probe.has_layer_shell;
 }
 #endif
@@ -105,13 +135,15 @@ public:
     if (!window || !cached_.available) return false;
     auto flags = window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool;
     flags.setFlag(Qt::WindowTransparentForInput, clickThrough);
-    window->setColor(Qt::transparent);
+    if (window->color() != Qt::transparent) window->setColor(Qt::transparent);
 
     if (cached_.backend == OverlayBackendKind::linux_x11) {
-      const bool was_visible = window->isVisible();
-      window->setFlags(flags);
-      window->setMask(clickThrough ? QRegion(0, 0, 0, 0) : QRegion());
-#if defined(BEATGLASS_HAS_XCB_SHAPE)
+      if (window->flags() != flags) {
+        const bool was_visible = window->isVisible();
+        window->setFlags(flags);
+        if (was_visible && !window->isVisible()) window->show();
+      }
+#if defined(BEATGLASS_HAS_XCB_SHAPE) && QT_CONFIG(xcb)
       if (auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr) {
         if (xcb_connection_t* conn = x11->connection()) {
           const auto wid = static_cast<xcb_window_t>(window->winId());
@@ -127,14 +159,21 @@ public:
         }
       }
 #endif
-      if (was_visible && !window->isVisible()) window->show();
       return true;
     }
 
 #if defined(BEATGLASS_HAS_LAYER_SHELL_QT)
     if (cached_.backend == OverlayBackendKind::linux_wayland_layer_shell) {
-      window->setFlags(flags);
-      if (screen) window->setScreen(screen);
+      // zwlr_layer_shell_v1 binds wl_output at get_layer_surface creation time; when moving a
+      // visible layer surface to a different QScreen, destroy and remap it so KWin rebinds wl_output.
+      const bool screen_changed = screen && last_wayland_screen_ && last_wayland_screen_.data() != screen;
+      const bool was_visible = window->isVisible();
+      if (screen_changed && was_visible) {
+        window->hide();
+        window->destroy();
+      }
+      if (window->flags() != flags) window->setFlags(flags);
+      if (screen && window->screen() != screen) window->setScreen(screen);
       if (auto* layer_window = LayerShellQt::Window::get(window)) {
         layer_window->setLayer(LayerShellQt::Window::LayerOverlay);
         layer_window->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
@@ -142,6 +181,9 @@ public:
         layer_window->setScope(QStringLiteral("beatglass-overlay"));
         layer_window->setAnchors(LayerShellQt::Window::Anchors(
             LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
+        if constexpr (requires(LayerShellQt::Window* lw, QScreen* s) { lw->setScreen(s); }) {
+          if (screen) layer_window->setScreen(screen);
+        }
         const QRect screen_bounds = screen ? screen->availableGeometry() : QRect{};
         const int left = screen_bounds.isEmpty() ? std::max(0, geometry.left())
                                                  : std::max(0, geometry.left() - screen_bounds.left());
@@ -149,7 +191,10 @@ public:
                                                 : std::max(0, geometry.top() - screen_bounds.top());
         layer_window->setMargins(QMargins(left, top, 0, 0));
       }
-      window->setMask(clickThrough ? QRegion(0, 0, 0, 0) : QRegion());
+      if (screen) last_wayland_screen_ = screen;
+      if (screen_changed && was_visible) {
+        window->show();
+      }
       return true;
     }
 #else
@@ -159,10 +204,14 @@ public:
     return false;
   }
 
-  void reset() noexcept override { cached_ = OverlayCapabilities{}; }
+  void reset() noexcept override {
+    cached_ = OverlayCapabilities{};
+    last_wayland_screen_.clear();
+  }
 
 private:
   OverlayCapabilities cached_;
+  QPointer<QScreen> last_wayland_screen_;
 };
 } // namespace
 

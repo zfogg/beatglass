@@ -20,8 +20,8 @@ Q_DECLARE_METATYPE(beatglass::PresentationUpdate)
 
 namespace beatglass::desktop {
 /** Shared GUI-thread bridge driving OS system-output capture and live aubio tempo analysis
- * on an owned worker thread. Uses `beatglass::platform::make_capture_backend()` selected by
- * CMake per OS; no OS-specific headers or `#ifdef`s appear here. */
+ * on an owned worker thread. Uses ``beatglass::platform::make_capture_backend()`` selected by
+ * CMake per OS; no OS-specific headers or ``#ifdef``s appear here. */
 class DjBridge final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool active READ active NOTIFY stateChanged)
@@ -31,7 +31,7 @@ public:
   using BackendFactory = std::function<std::unique_ptr<beatglass::platform::CaptureBackend>()>;
   using DiscoveryFn = std::function<beatglass::platform::EndpointSnapshot()>;
 
-  /** Construct on the GUI thread, borrowing the process-wide `SourceEpochAllocator`.
+  /** Construct on the GUI thread, borrowing the process-wide ``SourceEpochAllocator``.
    * Optional backend/discovery factories serve as deterministic unit-test seams. */
   explicit DjBridge(SourceEpochAllocator& epochs,
                     QObject* parent = nullptr,

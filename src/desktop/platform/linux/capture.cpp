@@ -1,4 +1,5 @@
 #include "platform/audio_backends.hpp"
+#include <cerrno>
 #if defined(BEATGLASS_HAS_PIPEWIRE)
 #include "beatglass/capture/pipewire_source.hpp"
 #include <algorithm>

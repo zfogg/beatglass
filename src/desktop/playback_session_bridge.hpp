@@ -8,7 +8,7 @@
 #include <memory>
 
 /** GUI-thread control bridge for the core playback seek/session contract.
- * Uses the link-time OS playback backend selected by CMake under `src/desktop/platform/`. */
+ * Uses the link-time OS playback backend selected by CMake under ``src/desktop/platform/``. */
 class PlaybackSessionBridge final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QString state READ state NOTIFY stateChanged)

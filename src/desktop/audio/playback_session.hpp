@@ -13,8 +13,8 @@
 
 namespace beatglass::desktop {
 /** Shared desktop playback coordinator across all OSes.
- * Pairs the core `PlaybackSession` state machine and bounded `PlaybackPcmQueue`
- * with the OS-specific `beatglass::platform::PlaybackDriver` linked by CMake. */
+ * Pairs the core ``PlaybackSession`` state machine and bounded ``PlaybackPcmQueue``
+ * with the OS-specific ``beatglass::platform::PlaybackDriver`` linked by CMake. */
 class PlatformPlaybackSession final {
 public:
   using DriverFactory = std::function<std::unique_ptr<beatglass::platform::PlaybackDriver>()>;
@@ -25,10 +25,10 @@ public:
 
   /** Return the active driver name (e.g. "PipeWire", "PulseAudio", "ALSA", "waveOut"), or empty when closed. */
   std::string active_backend_name() const;
-  /** Open the OS default device and start a stopped session under coordinator `epoch`. */
+  /** Open the OS default device and start a stopped session under coordinator ``epoch``. */
   bool start(std::uint32_t rate, std::uint16_t channels, std::size_t max_samples,
              std::uint64_t epoch, std::string& error);
-  /** Open an explicit enumerated device ID (`device_id < 0` selects OS default). */
+  /** Open an explicit enumerated device ID (``device_id < 0`` selects OS default). */
   bool start_device(int device_id, std::uint32_t rate, std::uint16_t channels,
                     std::size_t max_samples, std::uint64_t epoch, std::string& error);
   /** Pause playback while keeping the native stream open when supported. */

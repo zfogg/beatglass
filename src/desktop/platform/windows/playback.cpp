@@ -20,8 +20,8 @@ public:
   }
 
   bool write(std::span<const float> samples) noexcept override { return output_.submit(samples); }
-  bool pause() noexcept override { return output_.running(); }
-  bool resume() noexcept override { return output_.running(); }
+  bool pause() noexcept override { return output_.pause(); }
+  bool resume() noexcept override { return output_.resume(); }
   void close() noexcept override { output_.stop(); }
   bool is_open() const noexcept override { return output_.running(); }
 
@@ -32,13 +32,24 @@ private:
 
 std::vector<PlaybackDeviceInfo> enumerate_playback_devices() {
   std::vector<PlaybackDeviceInfo> out;
-  for (const auto& dev : beatglass::windows::enumerate_waveout_devices()) {
+  const auto devices = beatglass::windows::enumerate_waveout_devices();
+  if (!devices.empty()) {
+    out.reserve(devices.size() + 1);
+    out.push_back(PlaybackDeviceInfo{
+        -1,
+        "waveOut",
+        "WAVE_MAPPER",
+        "Default output",
+        true,
+    });
+  }
+  for (const auto& dev : devices) {
     out.push_back(PlaybackDeviceInfo{
         static_cast<int>(dev.id),
         "waveOut",
         std::to_string(dev.id),
         dev.name,
-        dev.id == 0,
+        false,
     });
   }
   return out;

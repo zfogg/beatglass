@@ -28,7 +28,7 @@ struct EndpointSnapshot {
 };
 
 /** Re-identify a previously selected endpoint across snapshots or audio-server restarts.
- * Matches exact `last_id` first, then falls back only to a unique `last_persistent_name`
+ * Matches exact ``last_id`` first, then falls back only to a unique ``last_persistent_name``
  * match; never silently selects a different sink or input device. */
 inline const EndpointInfo* find_reidentified_endpoint(
     const std::vector<EndpointInfo>& endpoints,
@@ -94,9 +94,9 @@ struct CaptureStatus {
 class CaptureBackend {
 public:
   virtual ~CaptureBackend() = default;
-  /** Discover addressable system output endpoints within `timeout`. */
+  /** Discover addressable system output endpoints within ``timeout``. */
   virtual EndpointSnapshot enumerate(std::chrono::milliseconds timeout) = 0;
-  /** Start monitoring `endpoint_id` under coordinator-issued `epoch`. */
+  /** Start monitoring ``endpoint_id`` under coordinator-issued ``epoch``. */
   virtual bool start(const std::string& endpoint_id, std::uint64_t epoch,
                      std::uint32_t sample_rate, std::uint32_t channels) = 0;
   /** Pop the next bounded PCM block belonging to the currently active epoch. */
@@ -122,7 +122,7 @@ public:
   virtual ~PlaybackDriver() = default;
   /** Human-readable backend identifier (e.g. "PipeWire", "PulseAudio", "ALSA", "waveOut"). */
   virtual std::string backend_name() const = 0;
-  /** Open interleaved float32 playback on `device_id` (`< 0` selects OS default). */
+  /** Open interleaved float32 playback on ``device_id`` (``< 0`` selects OS default). */
   virtual bool open(int device_id, std::uint32_t rate, std::uint16_t channels,
                     std::size_t max_samples, std::string& error) = 0;
   /** Write complete interleaved float32 frames to the open output device. */
