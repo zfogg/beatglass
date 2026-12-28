@@ -22,10 +22,16 @@ enum class ScreenshotPlatform {
   Other,
 };
 
+/** Window targeted by a ``--screenshot`` or ``--screenshot-overlay`` capture request. */
+enum class ScreenshotTarget {
+  MainWindow,
+  Overlay,
+};
+
 /** Parsed CLI request for a single desktop screenshot occurrence. */
 struct ScreenshotRequest {
-  /** True when this screenshot entry is enabled. */
-  bool enabled{false};
+  /** Window to capture (``MainWindow`` for ``--screenshot``, ``Overlay`` for ``--screenshot-overlay``). */
+  ScreenshotTarget target{ScreenshotTarget::MainWindow};
   /** Optional explicit destination path; empty triggers automatic path resolution. */
   QString explicit_path;
   /** Capture delay in nanoseconds after initial render is ready (``0`` for immediate). */
@@ -41,16 +47,20 @@ struct DesktopCliOptions {
   bool show_help{false};
   /** First ``--database`` path provided, or empty for the default storage path. */
   QString database_path;
-  /** All ``--screenshot`` entries in command-line order (composite main + overlay on ``#000000``). */
+  /** All ``--screenshot`` and ``--screenshot-overlay`` entries in command-line order. */
   std::vector<ScreenshotRequest> screenshots;
-  /** Standalone floating DJ overlay screenshot request (``--screenshot-overlay``). */
-  ScreenshotRequest overlay_screenshot;
   /** Non-empty when a Beatglass option or delay syntax is malformed. */
   QString error;
 
-  /** Return true when at least one composite or overlay-only screenshot capture was requested. */
-  bool has_screenshot_request() const noexcept {
-    return !screenshots.empty() || overlay_screenshot.enabled;
+  /** Return true when at least one screenshot capture was requested. */
+  bool has_screenshot_request() const noexcept { return !screenshots.empty(); }
+
+  /** Return true when at least one screenshot targets ``target``. */
+  bool has_target(ScreenshotTarget target) const noexcept {
+    for (const auto& req : screenshots) {
+      if (req.target == target) return true;
+    }
+    return false;
   }
 };
 
@@ -93,8 +103,10 @@ struct ResolvedScreenshotPath {
   QString error;
 };
 
-/** One validated composite screenshot scheduled at a monotonic nanosecond delay. */
+/** One validated screenshot scheduled for a specific window at a monotonic nanosecond delay. */
 struct ScheduledScreenshotShot {
+  /** Window targeted by this capture. */
+  ScreenshotTarget target{ScreenshotTarget::MainWindow};
   /** Resolved absolute ``.png`` output path. */
   QString output_path;
   /** Target capture delay in nanoseconds from initial render readiness (``>= 0``). */
@@ -103,31 +115,31 @@ struct ScheduledScreenshotShot {
 
 /** Result of resolving and validating a complete multi-shot screenshot schedule. */
 struct ResolvedScreenshotSchedule {
-  /** True when all paths and delays are valid, unique, and parent directories are prepared. */
+  /** True when all paths and per-target delays are valid, unique, and parent directories are prepared. */
   bool ok{false};
-  /** Composite shots sorted in ascending order of ``delay_ns``. */
+  /** Scheduled shots sorted in ascending order of ``delay_ns``. */
   std::vector<ScheduledScreenshotShot> shots;
-  /** Optional standalone overlay-only ``.png`` output path. */
-  QString overlay_output_path;
   /** Diagnostic message when ``ok`` is false. */
   QString error;
+
+  /** Return true when at least one scheduled shot targets ``target``. */
+  bool has_target(ScreenshotTarget target) const noexcept {
+    for (const auto& shot : shots) {
+      if (shot.target == target) return true;
+    }
+    return false;
+  }
 };
 
 /** Non-owning capture job describing the windows and scheduled ``.png`` outputs for one session.
  * All referenced ``QQuickWindow`` objects are owned by the caller and must outlive the session. */
 struct ScreenshotCapturePlan {
-  /** Main application window; required when ``shots`` is non-empty. */
+  /** Main application window; required when any shot targets ``ScreenshotTarget::MainWindow``. */
   QPointer<QQuickWindow> main_window;
-  /** Floating DJ overlay window; required for both composite shots and overlay-only capture. */
+  /** Floating DJ overlay window; required when any shot targets ``ScreenshotTarget::Overlay``. */
   QPointer<QQuickWindow> overlay_window;
-  /** Scheduled composite shots (main + overlay on ``#000000``), sorted ascending by ``delay_ns``. */
+  /** Scheduled window captures sorted ascending by ``delay_ns``. */
   std::vector<ScheduledScreenshotShot> shots;
-  /** Optional destination ``.png`` path for a standalone overlay-only screenshot. */
-  QString overlay_output_path;
-  /** Outer margin in pixels around the composited windows on the black canvas. */
-  int canvas_padding{32};
-  /** Horizontal gap in pixels between the main window and the overlay window. */
-  int canvas_gap{32};
 };
 
 /** Parse a ``MM:SS.F`` delay string (minutes, two-digit seconds ``00``-``59``, 1-9 fractional digits)
@@ -139,8 +151,8 @@ bool parse_screenshot_delay_ns(const QString& text, std::int64_t* delay_ns_out, 
 QString format_screenshot_delay(std::int64_t delay_ns);
 
 /** Parse ``beatglass-desktop`` CLI arguments (``args[0]`` is the executable name).
- * Supports multiple ``--screenshot`` occurrences with optional filename and ``MM:SS.F`` delay arguments.
- * Pure function with no I/O or global state; malformed flags populate ``DesktopCliOptions::error``. */
+ * Handles both ``--screenshot`` and ``--screenshot-overlay`` through one shared parser supporting
+ * optional path and ``MM:SS.F`` delay arguments and repeated occurrences. Pure function with no I/O. */
 DesktopCliOptions parse_desktop_cli(const QStringList& args);
 
 /** Return human-readable usage text for ``beatglass-desktop``. */
@@ -153,10 +165,10 @@ ScreenshotEnvironment capture_runtime_environment();
 /** Return true when ``dir_path`` is a safe shell working directory rather than ``/`` or an app bundle root. */
 bool is_usable_shell_cwd(const QString& dir_path);
 
-/** Format a timestamped ``.png`` filename for composite or standalone overlay screenshots.
+/** Format a timestamped ``.png`` filename for ``target``.
  * When ``delay_tag`` is non-empty, appends ``-<delay_tag>`` before ``.png``. */
 QString default_screenshot_filename(const QDateTime& timestamp,
-                                    bool is_overlay_only = false,
+                                    ScreenshotTarget target = ScreenshotTarget::MainWindow,
                                     const QString& delay_tag = {});
 
 /** Resolve an explicit or default ``.png`` screenshot destination path and create missing parent directories.
@@ -164,28 +176,25 @@ QString default_screenshot_filename(const QDateTime& timestamp,
  * with ``ok == false`` and a diagnostic error. */
 ResolvedScreenshotPath resolve_screenshot_path(const QString& explicit_path,
                                                const ScreenshotEnvironment& env,
-                                               bool is_overlay_only = false,
+                                               ScreenshotTarget target = ScreenshotTarget::MainWindow,
                                                const QString& delay_tag = {});
 
 /** Validate and resolve all screenshot requests in ``cli`` before launching QML/windows.
- * Fails closed when any two ``--screenshot`` entries share the same delay in nanoseconds or resolve
- * to the same canonical/normalized output file path. Returns shots sorted ascending by ``delay_ns``. */
+ * Fails closed when any two captures resolve to the same canonical/normalized output path, or when
+ * any two captures targeting the same window share the same delay in nanoseconds. Captures targeting
+ * different windows (``MainWindow`` vs ``Overlay``) may share the same timestamp into distinct files. */
 ResolvedScreenshotSchedule resolve_screenshot_schedule(const DesktopCliOptions& cli,
                                                        const ScreenshotEnvironment& env);
-
-/** Composite the main desktop window and overlay window side-by-side onto a solid black (``#000000``) canvas.
- * Normalizes device-pixel ratios so physical pixels align cleanly with uniform padding and gap.
- * Returns a null ``QImage`` if either input image is null or empty. */
-QImage compose_screenshot_canvas(const QImage& main_image,
-                                 const QImage& overlay_image,
-                                 int padding = 32,
-                                 int gap = 32);
 
 /** Atomically write ``image`` explicitly as PNG to ``path``, creating missing parent directories if needed.
  * Rejects non-``.png`` paths and empty images, returning false and populating ``error`` when non-null. */
 bool save_screenshot_image(const QImage& image, const QString& path, QString* error = nullptr);
 
-/** GUI-thread coordinator that waits for initial ``QQuickWindow`` readiness and captures scheduled PNG shots.
+/** Grab ``window`` on the GUI thread via ``QQuickWindow::grabWindow()`` and atomically save as PNG to ``path``.
+ * Returns false and populates ``error`` (when non-null) if ``window`` is null or saving fails. */
+bool capture_window_png(QQuickWindow* window, const QString& path, QString* error = nullptr);
+
+/** GUI-thread coordinator that waits for required ``QQuickWindow`` readiness and captures scheduled PNG shots.
  * Uses a monotonic ``QElapsedTimer`` starting at initial render readiness (``t = 0``) and ``Qt::PreciseTimer``
  * for delayed captures. Does not own target windows; ``start()`` and all signals execute on the GUI thread. */
 class ScreenshotCaptureSession final : public QObject {
@@ -201,7 +210,7 @@ public:
   /** Destroy the capture session and stop active timers. */
   ~ScreenshotCaptureSession() override;
 
-  /** Begin observing target windows and schedule captures on the GUI thread. */
+  /** Begin observing required windows and schedule captures on the GUI thread. */
   void start();
 
 signals:

@@ -1,11 +1,9 @@
 #include "screenshot_cli.hpp"
 #include "platform/tty.hpp"
-#include <QColor>
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QOperatingSystemVersion>
-#include <QPainter>
 #include <QProcessEnvironment>
 #include <QQuickWindow>
 #include <QSaveFile>
@@ -31,6 +29,15 @@ bool is_option_token(const QString& token) {
   return token.startsWith(QStringLiteral("--")) || token == QStringLiteral("-h");
 }
 
+QString target_flag_name(ScreenshotTarget target) {
+  return target == ScreenshotTarget::Overlay ? QStringLiteral("--screenshot-overlay")
+                                             : QStringLiteral("--screenshot");
+}
+
+QString target_label(ScreenshotTarget target) {
+  return target == ScreenshotTarget::Overlay ? QStringLiteral("overlay") : QStringLiteral("main");
+}
+
 bool matches_delay_shape(const QString& token) {
   // Match ^\d+:\d{2}\.\d{1,9}$ and do not treat filenames ending in .png as delays.
   if (token.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) return false;
@@ -51,6 +58,77 @@ bool matches_delay_shape(const QString& token) {
     if (!is_ascii_digit(token.at(i))) return false;
   }
   return true;
+}
+
+bool parse_screenshot_flag_entry(const QStringList& args,
+                                 qsizetype& i,
+                                 ScreenshotTarget target,
+                                 DesktopCliOptions& opts) {
+  const QString flag = target_flag_name(target);
+  const QString prefix = flag + QLatin1Char('=');
+  const QString& arg = args.at(i);
+
+  if (arg == flag) {
+    ScreenshotRequest req;
+    req.target = target;
+
+    const bool has_t1 = (i + 1 < args.size()) && !args.at(i + 1).isEmpty() && !is_option_token(args.at(i + 1));
+    const bool has_t2 =
+        has_t1 && (i + 2 < args.size()) && !args.at(i + 2).isEmpty() && !is_option_token(args.at(i + 2));
+
+    if (has_t2) {
+      req.explicit_path = args.at(++i);
+      const QString delay_token = args.at(++i);
+      QString delay_error;
+      if (!parse_screenshot_delay_ns(delay_token, &req.delay_ns, &delay_error)) {
+        opts.error = delay_error;
+        return true;
+      }
+      req.has_delay = true;
+    } else if (has_t1) {
+      const QString t1 = args.at(++i);
+      if (matches_delay_shape(t1)) {
+        QString delay_error;
+        if (!parse_screenshot_delay_ns(t1, &req.delay_ns, &delay_error)) {
+          opts.error = delay_error;
+          return true;
+        }
+        req.has_delay = true;
+      } else {
+        req.explicit_path = t1;
+      }
+    }
+
+    opts.screenshots.push_back(std::move(req));
+    return true;
+  }
+
+  if (arg.startsWith(prefix)) {
+    const QString value = arg.mid(prefix.size());
+    if (value.isEmpty()) {
+      opts.error = QStringLiteral("%1 requires a non-empty file or directory path").arg(prefix);
+      return true;
+    }
+
+    ScreenshotRequest req;
+    req.target = target;
+    req.explicit_path = value;
+
+    if (i + 1 < args.size() && !args.at(i + 1).isEmpty() && !is_option_token(args.at(i + 1))) {
+      const QString delay_token = args.at(++i);
+      QString delay_error;
+      if (!parse_screenshot_delay_ns(delay_token, &req.delay_ns, &delay_error)) {
+        opts.error = delay_error;
+        return true;
+      }
+      req.has_delay = true;
+    }
+
+    opts.screenshots.push_back(std::move(req));
+    return true;
+  }
+
+  return false;
 }
 
 QString format_delay_filename_tag(std::int64_t delay_ns) {
@@ -212,7 +290,7 @@ QStringList os_default_screenshot_dirs(const ScreenshotEnvironment& env) {
 
 ResolvedScreenshotPath resolve_path_internal(const QString& explicit_path,
                                              const ScreenshotEnvironment& env,
-                                             bool is_overlay_only,
+                                             ScreenshotTarget target,
                                              const QString& delay_tag,
                                              bool create_dirs) {
   const auto is_existing_dir =
@@ -222,7 +300,7 @@ ResolvedScreenshotPath resolve_path_internal(const QString& explicit_path,
   const auto ensure_dir_exists =
       env.ensure_dir_exists ? env.ensure_dir_exists : std::function<bool(const QString&)>(default_ensure_dir_exists);
 
-  const QString filename = default_screenshot_filename(env.timestamp, is_overlay_only, delay_tag);
+  const QString filename = default_screenshot_filename(env.timestamp, target, delay_tag);
 
   if (!explicit_path.isEmpty()) {
     const bool explicit_dir_hint = has_trailing_separator(explicit_path);
@@ -346,8 +424,6 @@ QString format_screenshot_delay(std::int64_t delay_ns) {
 DesktopCliOptions parse_desktop_cli(const QStringList& args) {
   DesktopCliOptions opts;
   const QString database_prefix = QStringLiteral("--database=");
-  const QString screenshot_prefix = QStringLiteral("--screenshot=");
-  const QString overlay_prefix = QStringLiteral("--screenshot-overlay=");
 
   for (qsizetype i = 1; i < args.size(); ++i) {
     const QString& arg = args.at(i);
@@ -373,78 +449,9 @@ DesktopCliOptions parse_desktop_cli(const QStringList& args) {
       }
       continue;
     }
-    if (arg == QStringLiteral("--screenshot")) {
-      ScreenshotRequest req;
-      req.enabled = true;
-
-      const bool has_t1 = (i + 1 < args.size()) && !args.at(i + 1).isEmpty() && !is_option_token(args.at(i + 1));
-      const bool has_t2 =
-          has_t1 && (i + 2 < args.size()) && !args.at(i + 2).isEmpty() && !is_option_token(args.at(i + 2));
-
-      if (has_t2) {
-        req.explicit_path = args.at(++i);
-        const QString delay_token = args.at(++i);
-        QString delay_error;
-        if (!parse_screenshot_delay_ns(delay_token, &req.delay_ns, &delay_error)) {
-          opts.error = delay_error;
-          return opts;
-        }
-        req.has_delay = true;
-      } else if (has_t1) {
-        const QString t1 = args.at(++i);
-        if (matches_delay_shape(t1)) {
-          QString delay_error;
-          if (!parse_screenshot_delay_ns(t1, &req.delay_ns, &delay_error)) {
-            opts.error = delay_error;
-            return opts;
-          }
-          req.has_delay = true;
-        } else {
-          req.explicit_path = t1;
-        }
-      }
-
-      opts.screenshots.push_back(std::move(req));
-      continue;
-    }
-    if (arg.startsWith(screenshot_prefix)) {
-      const QString value = arg.mid(screenshot_prefix.size());
-      if (value.isEmpty()) {
-        opts.error = QStringLiteral("--screenshot= requires a non-empty file or directory path");
-        return opts;
-      }
-      ScreenshotRequest req;
-      req.enabled = true;
-      req.explicit_path = value;
-
-      if (i + 1 < args.size() && !args.at(i + 1).isEmpty() && !is_option_token(args.at(i + 1))) {
-        const QString delay_token = args.at(++i);
-        QString delay_error;
-        if (!parse_screenshot_delay_ns(delay_token, &req.delay_ns, &delay_error)) {
-          opts.error = delay_error;
-          return opts;
-        }
-        req.has_delay = true;
-      }
-
-      opts.screenshots.push_back(std::move(req));
-      continue;
-    }
-    if (arg == QStringLiteral("--screenshot-overlay")) {
-      opts.overlay_screenshot.enabled = true;
-      if (i + 1 < args.size() && !args.at(i + 1).isEmpty() && !is_option_token(args.at(i + 1))) {
-        opts.overlay_screenshot.explicit_path = args.at(++i);
-      }
-      continue;
-    }
-    if (arg.startsWith(overlay_prefix)) {
-      const QString value = arg.mid(overlay_prefix.size());
-      if (value.isEmpty()) {
-        opts.error = QStringLiteral("--screenshot-overlay= requires a non-empty file or directory path");
-        return opts;
-      }
-      opts.overlay_screenshot.enabled = true;
-      opts.overlay_screenshot.explicit_path = value;
+    if (parse_screenshot_flag_entry(args, i, ScreenshotTarget::MainWindow, opts) ||
+        parse_screenshot_flag_entry(args, i, ScreenshotTarget::Overlay, opts)) {
+      if (!opts.error.isEmpty()) return opts;
       continue;
     }
   }
@@ -455,24 +462,24 @@ QString desktop_cli_usage(const QString& program_name) {
   const QString prog = program_name.isEmpty() ? QStringLiteral("beatglass-desktop") : program_name;
   return QStringLiteral(
              "Usage: %1 [--help] [--database <path>] [--screenshot [<path>] [<MM:SS.F>]]... "
-             "[--screenshot-overlay [<path>]] [Qt options...]\n"
+             "[--screenshot-overlay [<path>] [<MM:SS.F>]]... [Qt options...]\n"
              "\n"
              "Options:\n"
              "  -h, --help                     Print this help message and exit.\n"
              "  --database <path>              Select the SQLite storage path (first occurrence wins).\n"
              "  --screenshot [<path>] [<MM:SS.F>]\n"
-             "                                 Capture both the main window and DJ overlay window composited\n"
-             "                                 side-by-side on a solid black (#000000) PNG, print each saved\n"
-             "                                 path, and exit. May be repeated with unique output paths and\n"
-             "                                 unique MM:SS.F delays (minutes:seconds.fractional-seconds, 1-9\n"
-             "                                 digits, e.g. 00:00.00 or 00:02.50). Also accepts\n"
-             "                                 --screenshot=<path> [<MM:SS.F>] and --screenshot <MM:SS.F>.\n"
-             "                                 Only .png output is supported (.png is appended when omitted).\n"
-             "                                 Defaults to the current working directory when invoked from a\n"
-             "                                 shell, or to the OS screenshots directory otherwise.\n"
-             "  --screenshot-overlay [<path>]  Show and capture only the DJ overlay window as PNG, print the\n"
-             "                                 saved path, and exit. Accepts the same optional .png path forms\n"
-             "                                 as --screenshot and may be combined with --screenshot.\n")
+             "                                 Capture the main desktop window as PNG, print each saved path,\n"
+             "                                 and exit. May be repeated with unique output paths and unique\n"
+             "                                 MM:SS.F delays (minutes:seconds.fractional-seconds, 1-9 digits,\n"
+             "                                 e.g. 00:00.00 or 00:02.50). Also accepts --screenshot=<path>\n"
+             "                                 [<MM:SS.F>] and --screenshot <MM:SS.F>. Only .png output is\n"
+             "                                 supported (.png is appended when omitted). Defaults to the\n"
+             "                                 shell current working directory or the OS screenshots folder.\n"
+             "  --screenshot-overlay [<path>] [<MM:SS.F>]\n"
+             "                                 Show and capture the DJ overlay window as PNG using the exact\n"
+             "                                 same path, delay, repeat, and .png-only rules as --screenshot.\n"
+             "                                 May be combined with --screenshot (including at the same delay\n"
+             "                                 into distinct files).\n")
       .arg(prog);
 }
 
@@ -511,12 +518,13 @@ bool is_usable_shell_cwd(const QString& dir_path) {
 }
 
 QString default_screenshot_filename(const QDateTime& timestamp,
-                                    bool is_overlay_only,
+                                    ScreenshotTarget target,
                                     const QString& delay_tag) {
   const QDateTime dt = timestamp.isValid() ? timestamp : QDateTime::currentDateTime();
   const QString stamp = dt.toString(QStringLiteral("yyyyMMdd-HHmmss"));
-  const QString stem = is_overlay_only ? QStringLiteral("beatglass-overlay-screenshot-%1").arg(stamp)
-                                       : QStringLiteral("beatglass-screenshot-%1").arg(stamp);
+  const QString stem = (target == ScreenshotTarget::Overlay)
+                           ? QStringLiteral("beatglass-overlay-screenshot-%1").arg(stamp)
+                           : QStringLiteral("beatglass-screenshot-%1").arg(stamp);
   if (delay_tag.isEmpty()) {
     return stem + QStringLiteral(".png");
   }
@@ -525,9 +533,9 @@ QString default_screenshot_filename(const QDateTime& timestamp,
 
 ResolvedScreenshotPath resolve_screenshot_path(const QString& explicit_path,
                                                const ScreenshotEnvironment& env,
-                                               bool is_overlay_only,
+                                               ScreenshotTarget target,
                                                const QString& delay_tag) {
-  return resolve_path_internal(explicit_path, env, is_overlay_only, delay_tag, true);
+  return resolve_path_internal(explicit_path, env, target, delay_tag, true);
 }
 
 ResolvedScreenshotSchedule resolve_screenshot_schedule(const DesktopCliOptions& cli,
@@ -538,30 +546,44 @@ ResolvedScreenshotSchedule resolve_screenshot_schedule(const DesktopCliOptions& 
     return schedule;
   }
 
-  const bool multi_shot = cli.screenshots.size() > 1;
-  QSet<std::int64_t> seen_delays;
+  std::size_t main_count = 0;
+  std::size_t overlay_count = 0;
+  for (const auto& req : cli.screenshots) {
+    if (req.target == ScreenshotTarget::Overlay) {
+      ++overlay_count;
+    } else {
+      ++main_count;
+    }
+  }
+
+  QSet<std::int64_t> seen_main_delays;
+  QSet<std::int64_t> seen_overlay_delays;
   QSet<QString> seen_paths;
 
   struct PendingShot {
+    ScreenshotTarget target{ScreenshotTarget::MainWindow};
     QString explicit_path;
     QString delay_tag;
-    QString resolved_path;
     std::int64_t delay_ns{0};
   };
   std::vector<PendingShot> pending;
   pending.reserve(cli.screenshots.size());
 
-  // Pass 1: Validate unique delays, .png formats, and unique canonical output paths before creating directories.
+  // Pass 1: Validate per-target unique delays, .png formats, and globally unique canonical output paths.
   for (const auto& req : cli.screenshots) {
-    if (seen_delays.contains(req.delay_ns)) {
-      schedule.error = QStringLiteral("Duplicate screenshot delay %1: each --screenshot must specify a unique delay")
-                           .arg(format_screenshot_delay(req.delay_ns));
+    auto& target_delays = (req.target == ScreenshotTarget::Overlay) ? seen_overlay_delays : seen_main_delays;
+    if (target_delays.contains(req.delay_ns)) {
+      schedule.error = QStringLiteral("Duplicate screenshot delay %1 for %2: each %2 must specify a unique delay")
+                           .arg(format_screenshot_delay(req.delay_ns), target_flag_name(req.target));
       return schedule;
     }
-    seen_delays.insert(req.delay_ns);
+    target_delays.insert(req.delay_ns);
 
-    const QString delay_tag = (multi_shot || req.delay_ns > 0) ? format_delay_filename_tag(req.delay_ns) : QString{};
-    const auto dry = resolve_path_internal(req.explicit_path, env, false, delay_tag, false);
+    const std::size_t target_count = (req.target == ScreenshotTarget::Overlay) ? overlay_count : main_count;
+    const QString delay_tag =
+        (target_count > 1 || req.delay_ns > 0) ? format_delay_filename_tag(req.delay_ns) : QString{};
+
+    const auto dry = resolve_path_internal(req.explicit_path, env, req.target, delay_tag, false);
     if (!dry.ok) {
       schedule.error = dry.error;
       return schedule;
@@ -570,50 +592,24 @@ ResolvedScreenshotSchedule resolve_screenshot_schedule(const DesktopCliOptions& 
     const QString dedupe_key = canonical_dedupe_key(dry.path, env.platform);
     if (seen_paths.contains(dedupe_key)) {
       schedule.error =
-          QStringLiteral("Duplicate screenshot output path '%1': each --screenshot must resolve to a unique file")
+          QStringLiteral("Duplicate screenshot output path '%1': every screenshot must resolve to a unique file")
               .arg(dry.path);
       return schedule;
     }
     seen_paths.insert(dedupe_key);
 
-    pending.push_back({req.explicit_path, delay_tag, dry.path, req.delay_ns});
+    pending.push_back({req.target, req.explicit_path, delay_tag, req.delay_ns});
   }
 
-  if (cli.overlay_screenshot.enabled) {
-    const auto dry = resolve_path_internal(cli.overlay_screenshot.explicit_path, env, true, {}, false);
-    if (!dry.ok) {
-      schedule.error = dry.error;
-      return schedule;
-    }
-    const QString dedupe_key = canonical_dedupe_key(dry.path, env.platform);
-    if (seen_paths.contains(dedupe_key)) {
-      schedule.error =
-          QStringLiteral("Duplicate screenshot output path '%1': overlay screenshot collides with another output")
-              .arg(dry.path);
-      return schedule;
-    }
-    seen_paths.insert(dedupe_key);
-    schedule.overlay_output_path = dry.path;
-  }
-
-  // Pass 2: Ensure destination directories exist now that all paths and delays passed validation.
+  // Pass 2: Create destination parent directories now that all paths and delays passed validation.
   schedule.shots.reserve(pending.size());
   for (const auto& item : pending) {
-    const auto prepared = resolve_path_internal(item.explicit_path, env, false, item.delay_tag, true);
+    const auto prepared = resolve_path_internal(item.explicit_path, env, item.target, item.delay_tag, true);
     if (!prepared.ok) {
       schedule.error = prepared.error;
       return schedule;
     }
-    schedule.shots.push_back({prepared.path, item.delay_ns});
-  }
-
-  if (cli.overlay_screenshot.enabled) {
-    const auto prepared = resolve_path_internal(cli.overlay_screenshot.explicit_path, env, true, {}, true);
-    if (!prepared.ok) {
-      schedule.error = prepared.error;
-      return schedule;
-    }
-    schedule.overlay_output_path = prepared.path;
+    schedule.shots.push_back({item.target, prepared.path, item.delay_ns});
   }
 
   std::stable_sort(schedule.shots.begin(), schedule.shots.end(),
@@ -623,44 +619,6 @@ ResolvedScreenshotSchedule resolve_screenshot_schedule(const DesktopCliOptions& 
 
   schedule.ok = true;
   return schedule;
-}
-
-QImage compose_screenshot_canvas(const QImage& main_image,
-                                 const QImage& overlay_image,
-                                 int padding,
-                                 int gap) {
-  if (main_image.isNull() || main_image.width() <= 0 || main_image.height() <= 0 ||
-      overlay_image.isNull() || overlay_image.width() <= 0 || overlay_image.height() <= 0) {
-    return QImage{};
-  }
-
-  const int p = std::max(0, padding);
-  const int g = std::max(0, gap);
-
-  QImage main_norm = main_image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-  QImage overlay_norm = overlay_image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-  main_norm.setDevicePixelRatio(1.0);
-  overlay_norm.setDevicePixelRatio(1.0);
-
-  const int content_height = std::max(main_norm.height(), overlay_norm.height());
-  const int canvas_width = p + main_norm.width() + g + overlay_norm.width() + p;
-  const int canvas_height = p + content_height + p;
-
-  QImage canvas(canvas_width, canvas_height, QImage::Format_ARGB32_Premultiplied);
-  canvas.setDevicePixelRatio(1.0);
-  canvas.fill(QColor(0, 0, 0, 255));
-
-  QPainter painter(&canvas);
-  painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-  const int main_x = p;
-  const int main_y = p + (content_height - main_norm.height()) / 2;
-  const int overlay_x = p + main_norm.width() + g;
-  const int overlay_y = p + (content_height - overlay_norm.height()) / 2;
-  painter.drawImage(main_x, main_y, main_norm);
-  painter.drawImage(overlay_x, overlay_y, overlay_norm);
-  painter.end();
-
-  return canvas;
 }
 
 bool save_screenshot_image(const QImage& image, const QString& path, QString* error) {
@@ -704,6 +662,15 @@ bool save_screenshot_image(const QImage& image, const QString& path, QString* er
   return true;
 }
 
+bool capture_window_png(QQuickWindow* window, const QString& path, QString* error) {
+  if (!window) {
+    if (error) *error = QStringLiteral("Screenshot target window is unavailable");
+    return false;
+  }
+  const QImage image = window->grabWindow();
+  return save_screenshot_image(image, path, error);
+}
+
 ScreenshotCaptureSession::ScreenshotCaptureSession(ScreenshotCapturePlan plan,
                                                    int settle_ms,
                                                    int fallback_timeout_ms,
@@ -717,13 +684,23 @@ ScreenshotCaptureSession::ScreenshotCaptureSession(ScreenshotCapturePlan plan,
                      return a.delay_ns < b.delay_ns;
                    });
 
+  bool need_main = false;
+  bool need_overlay = false;
+  for (const auto& shot : plan_.shots) {
+    if (shot.target == ScreenshotTarget::Overlay) {
+      need_overlay = true;
+    } else {
+      need_main = true;
+    }
+  }
+
   main_state_.window = plan_.main_window;
-  main_state_.label = QStringLiteral("main");
-  main_state_.required = !plan_.shots.empty();
+  main_state_.label = target_label(ScreenshotTarget::MainWindow);
+  main_state_.required = need_main;
 
   overlay_state_.window = plan_.overlay_window;
-  overlay_state_.label = QStringLiteral("overlay");
-  overlay_state_.required = !plan_.shots.empty() || !plan_.overlay_output_path.isEmpty();
+  overlay_state_.label = target_label(ScreenshotTarget::Overlay);
+  overlay_state_.required = need_overlay;
 
   shot_timer_ = new QTimer(this);
   shot_timer_->setSingleShot(true);
@@ -737,7 +714,7 @@ void ScreenshotCaptureSession::start() {
   if (started_) return;
   started_ = true;
 
-  if (plan_.shots.empty() && plan_.overlay_output_path.isEmpty()) {
+  if (plan_.shots.empty()) {
     first_error_ = QStringLiteral("No screenshot outputs configured");
     completeSession();
     return;
@@ -807,26 +784,8 @@ void ScreenshotCaptureSession::beginScheduleIfReady() {
     return;
   }
 
-  // Establish monotonic t = 0 once initial rendering has settled.
+  // Establish monotonic t = 0 once all required target windows have rendered.
   monotonic_clock_.start();
-
-  if (!plan_.overlay_output_path.isEmpty()) {
-    if (!overlay_state_.window) {
-      first_error_ = QStringLiteral("Screenshot target window 'overlay' closed before capture");
-      completeSession();
-      return;
-    }
-    const QImage overlay_img = overlay_state_.window->grabWindow();
-    QString save_error;
-    if (!save_screenshot_image(overlay_img, plan_.overlay_output_path, &save_error)) {
-      first_error_ = save_error;
-      completeSession();
-      return;
-    }
-    saved_paths_.append(plan_.overlay_output_path);
-    emit shotCaptured(plan_.overlay_output_path);
-  }
-
   scheduleNextShot();
 }
 
@@ -855,24 +814,17 @@ void ScreenshotCaptureSession::captureCurrentShot() {
   if (finished_ || next_shot_index_ >= plan_.shots.size()) return;
 
   const auto& shot = plan_.shots[next_shot_index_];
-  if (!main_state_.window) {
-    first_error_ = QStringLiteral("Screenshot target window 'main' closed before capture");
+  QQuickWindow* target_window =
+      (shot.target == ScreenshotTarget::Overlay) ? overlay_state_.window.data() : main_state_.window.data();
+  if (!target_window) {
+    first_error_ =
+        QStringLiteral("Screenshot target window '%1' closed before capture").arg(target_label(shot.target));
     completeSession();
     return;
   }
-  if (!overlay_state_.window) {
-    first_error_ = QStringLiteral("Screenshot target window 'overlay' closed before capture");
-    completeSession();
-    return;
-  }
-
-  const QImage main_img = main_state_.window->grabWindow();
-  const QImage overlay_img = overlay_state_.window->grabWindow();
-  const QImage composite =
-      compose_screenshot_canvas(main_img, overlay_img, plan_.canvas_padding, plan_.canvas_gap);
 
   QString save_error;
-  if (!save_screenshot_image(composite, shot.output_path, &save_error)) {
+  if (!capture_window_png(target_window, shot.output_path, &save_error)) {
     first_error_ = save_error;
     completeSession();
     return;

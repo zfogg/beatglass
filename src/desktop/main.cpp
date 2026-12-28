@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
   }
 
   beatglass::desktop::ScreenshotCapturePlan screenshotPlan;
+  bool needsOverlayForScreenshot = false;
   if (cli.has_screenshot_request()) {
     const auto env = beatglass::desktop::capture_runtime_environment();
     const auto schedule = beatglass::desktop::resolve_screenshot_schedule(cli, env);
@@ -63,8 +64,8 @@ int main(int argc, char** argv) {
       std::cerr << "error: " << schedule.error.toStdString() << '\n';
       return 1;
     }
+    needsOverlayForScreenshot = schedule.has_target(beatglass::desktop::ScreenshotTarget::Overlay);
     screenshotPlan.shots = std::move(schedule.shots);
-    screenshotPlan.overlay_output_path = schedule.overlay_output_path;
   }
 
   Metadata metadata;
@@ -141,20 +142,20 @@ int main(int argc, char** argv) {
       std::cerr << "error: main desktop window is unavailable for screenshot capture\n";
       return 1;
     }
-    auto* overlayWindow = mainWindow->findChild<QQuickWindow*>(QStringLiteral("djOverlay"));
-    if (!overlayWindow) {
-      std::cerr << "error: overlay window is unavailable for screenshot capture\n";
-      return 1;
-    }
-
     screenshotPlan.main_window = mainWindow;
-    screenshotPlan.overlay_window = overlayWindow;
 
-    // Ensure the overlay window is shown and rendered before capturing.
-    if (overlayController.available()) {
-      overlayController.showOverlay();
-    } else {
-      overlayWindow->show();
+    if (needsOverlayForScreenshot) {
+      auto* overlayWindow = mainWindow->findChild<QQuickWindow*>(QStringLiteral("djOverlay"));
+      if (!overlayWindow) {
+        std::cerr << "error: overlay window is unavailable for screenshot capture\n";
+        return 1;
+      }
+      screenshotPlan.overlay_window = overlayWindow;
+      if (overlayController.available()) {
+        overlayController.showOverlay();
+      } else {
+        overlayWindow->show();
+      }
     }
 
     screenshotSession = std::make_unique<beatglass::desktop::ScreenshotCaptureSession>(std::move(screenshotPlan));
@@ -164,8 +165,9 @@ int main(int argc, char** argv) {
                        std::cout.flush();
                      });
     QObject::connect(screenshotSession.get(), &beatglass::desktop::ScreenshotCaptureSession::finished, &app,
-                     [&app, &overlayController](bool ok, const QStringList&, const QString& error) {
-                       overlayController.hideOverlay();
+                     [&app, &overlayController, needsOverlayForScreenshot](
+                         bool ok, const QStringList&, const QString& error) {
+                       if (needsOverlayForScreenshot) overlayController.hideOverlay();
                        if (!ok) {
                          std::cerr << "error: " << error.toStdString() << '\n';
                          app.exit(1);
