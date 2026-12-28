@@ -326,6 +326,185 @@ private slots:
     QVERIFY(!controller.trayVisible());
     QVERIFY(!controller.shouldHideOnClose());
   }
+
+  void toggleOverlayRoutesThroughUnifiedWorkflowAndPreventsRecoveryReopen() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    beatglass::desktop::OverlayController overlay(std::make_unique<FakeOverlayNative>(true));
+    QQuickWindow control;
+    QQuickWindow overlay_win;
+    control.resize(640, 480);
+    overlay_win.resize(320, 140);
+    control.show();
+    QVERIFY(overlay.attach(&overlay_win, &control));
+
+    beatglass::desktop::TrayController::Options opts;
+    opts.settings = std::make_unique<QSettings>(dir.filePath(QStringLiteral("unified.ini")),
+                                                QSettings::IniFormat);
+    opts.tray_available_override = true;
+    beatglass::desktop::TrayController controller(std::move(opts));
+    controller.attach(&control, &overlay);
+
+    // Mirror Main.qml / OverlayHelpers.qml single overlay state machine.
+    bool overlay_hidden_by_user = false;
+    bool overlay_was_visible_before_loss = false;
+    bool overlay_display_recovery_pending = false;
+    int show_requests = 0;
+    int hide_requests = 0;
+
+    auto run_show_workflow = [&] {
+      ++show_requests;
+      overlay_hidden_by_user = false;
+      overlay_display_recovery_pending = false;
+      if (overlay.showOverlay()) {
+        control.hide();
+      }
+    };
+    auto run_hide_workflow = [&] {
+      ++hide_requests;
+      overlay_was_visible_before_loss = false;
+      overlay_display_recovery_pending = false;
+      overlay_hidden_by_user = overlay.hideOverlay();
+      control.show();
+    };
+
+    QObject::connect(&controller, &beatglass::desktop::TrayController::overlayShowRequested,
+                     &controller, run_show_workflow);
+    QObject::connect(&controller, &beatglass::desktop::TrayController::overlayHideRequested,
+                     &controller, run_hide_workflow);
+
+    // Show via UI workflow: overlay visible, control window hidden.
+    run_show_workflow();
+    QVERIFY(overlay.visible());
+    QVERIFY(!control.isVisible());
+    QCOMPARE(controller.toggleOverlayAction()->text(), QStringLiteral("Hide Overlay"));
+
+    // Hide via system tray: must route through unified workflow, record deliberate hide,
+    // restore main control window, and prevent recovery logic from reopening the overlay.
+    controller.toggleOverlayAction()->trigger();
+    QCOMPARE(hide_requests, 1);
+    QVERIFY(!overlay.visible());
+    QVERIFY(overlay_hidden_by_user);
+    QVERIFY(!overlay_was_visible_before_loss);
+    QVERIFY(!overlay_display_recovery_pending);
+    QVERIFY(control.isVisible());
+    QCOMPARE(controller.toggleOverlayAction()->text(), QStringLiteral("Show Overlay"));
+
+    // Simulate a display recovery event: because overlay_hidden_by_user is true,
+    // recovery must NOT reopen the intentionally hidden overlay.
+    overlay_display_recovery_pending = true;
+    if (!overlay_hidden_by_user) {
+      overlay.showOverlay();
+    }
+    QVERIFY(!overlay.visible());
+    QVERIFY(control.isVisible());
+
+    // Show via system tray again: must route through unified show workflow.
+    controller.toggleOverlayAction()->trigger();
+    QCOMPARE(show_requests, 2);
+    QVERIFY(overlay.visible());
+    QVERIFY(!overlay_hidden_by_user);
+    QVERIFY(!control.isVisible());
+    QCOMPARE(controller.toggleOverlayAction()->text(), QStringLiteral("Hide Overlay"));
+  }
+
+  void toggleOverlayFallbackHideNeverLeavesBothWindowsHidden() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    beatglass::desktop::OverlayController overlay(std::make_unique<FakeOverlayNative>(true));
+    QQuickWindow control;
+    QQuickWindow overlay_win;
+    control.resize(640, 480);
+    overlay_win.resize(320, 140);
+    control.show();
+    QVERIFY(overlay.attach(&overlay_win, &control));
+    QVERIFY(overlay.showOverlay());
+    control.hide();
+    QVERIFY(!control.isVisible());
+    QVERIFY(overlay.visible());
+
+    beatglass::desktop::TrayController::Options opts;
+    opts.settings = std::make_unique<QSettings>(dir.filePath(QStringLiteral("fallback.ini")),
+                                                QSettings::IniFormat);
+    opts.tray_available_override = true;
+    beatglass::desktop::TrayController controller(std::move(opts));
+    controller.attach(&control, &overlay);
+
+    // Without QML signal receivers, hiding the overlay from the tray must still
+    // restore the hidden main window so both windows are never simultaneously hidden.
+    controller.toggleOverlay();
+    QVERIFY(!overlay.visible());
+    QVERIFY(control.isVisible());
+  }
+
+  void trayLossWhileMainWindowIsHiddenRestoresMainWindow() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    bool tray_available = true;
+    int quit_calls = 0;
+
+    beatglass::desktop::TrayController::Options opts;
+    opts.settings = std::make_unique<QSettings>(dir.filePath(QStringLiteral("tray-loss.ini")),
+                                                QSettings::IniFormat);
+    opts.tray_availability_probe = [&tray_available] { return tray_available; };
+    opts.quit_handler = [&quit_calls] { ++quit_calls; };
+
+    beatglass::desktop::TrayController controller(std::move(opts));
+    QQuickWindow main_window;
+    main_window.resize(640, 480);
+    main_window.show();
+    controller.attach(&main_window, nullptr);
+    QVERIFY(controller.showTrayIcon());
+    controller.setCloseToTray(true);
+    QVERIFY(controller.shouldHideOnClose());
+    QVERIFY(!QGuiApplication::quitOnLastWindowClosed());
+
+    // Hide main window to tray.
+    controller.hideMainWindowToTray();
+    QVERIFY(!main_window.isVisible());
+
+    QSignalSpy avail_spy(&controller, &beatglass::desktop::TrayController::trayAvailableChanged);
+    QSignalSpy visible_spy(&controller, &beatglass::desktop::TrayController::trayVisibleChanged);
+    QSignalSpy restored_spy(&controller, &beatglass::desktop::TrayController::trayLostRestoredMainWindow);
+
+    // Simulate system tray disappearing while the main window is hidden.
+    tray_available = false;
+    controller.refreshTrayAvailability();
+
+    QVERIFY(!controller.trayAvailable());
+    QVERIFY(!controller.trayVisible());
+    QVERIFY(!controller.shouldHideOnClose());
+    QVERIFY(QGuiApplication::quitOnLastWindowClosed());
+    QVERIFY(main_window.isVisible());
+    QCOMPARE(avail_spy.count(), 1);
+    QCOMPARE(visible_spy.count(), 1);
+    QCOMPARE(restored_spy.count(), 1);
+    QCOMPARE(quit_calls, 0);
+
+    // Tray recovers, user hides main window again, then tray icon is explicitly hidden:
+    // main window must again be restored so Beatglass is never stranded.
+    tray_available = true;
+    QVERIFY(controller.showTrayIcon());
+    QVERIFY(controller.shouldHideOnClose());
+    controller.hideMainWindowToTray();
+    QVERIFY(!main_window.isVisible());
+    controller.hideTrayIcon();
+    QVERIFY(!controller.trayVisible());
+    QVERIFY(main_window.isVisible());
+    QCOMPARE(restored_spy.count(), 2);
+
+    // Conversely, an explicit Quit while hidden to tray must NOT reopen the main window.
+    QVERIFY(controller.showTrayIcon());
+    controller.hideMainWindowToTray();
+    QVERIFY(!main_window.isVisible());
+    controller.requestQuit();
+    QCOMPARE(quit_calls, 1);
+    QVERIFY(!main_window.isVisible());
+    QCOMPARE(restored_spy.count(), 2);
+  }
 };
 
 QTEST_MAIN(TrayControllerTest)

@@ -665,6 +665,23 @@ ApplicationWindow {
     }
 
     Connections {
+        target: window.trayBridge
+        ignoreUnknownSignals: true
+        function onOverlayShowRequested() {
+            if (window.overlayHiddenByUser)
+                window.handleOverlayRestoreButtonAction()
+            else
+                window.handleOverlayShowButtonAction()
+        }
+        function onOverlayHideRequested() {
+            window.hideOverlayAndRestoreControls()
+        }
+        function onTrayLostRestoredMainWindow() {
+            window.announceCaptureRecoveryState("System tray became unavailable; restored the Beatglass window so controls remain accessible.")
+        }
+    }
+
+    Connections {
         target: window.overlayBridge
         function onScreenNamesChanged() {
             if (!window.overlayBridge || !window.startupComplete) return
