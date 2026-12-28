@@ -155,6 +155,17 @@ QtObject {
             window.selectedAudioUrl = url
             window.metadataRetryPending = false
             window.metadataBridge.inspect(url)
+            const localPath = urlToLocalPath(url)
+            let loadedFromCache = false
+            if (window.analysisJobBridge && window.analysisJobBridge.loadCachedTrack !== undefined) {
+                loadedFromCache = window.analysisJobBridge.loadCachedTrack(localPath)
+            }
+            if (!loadedFromCache) {
+                if (window.analysisPresentationBridge && window.analysisPresentationBridge.clear)
+                    window.analysisPresentationBridge.clear()
+                if (window.trackVisualizationPresentationBridge && window.trackVisualizationPresentationBridge.clear)
+                    window.trackVisualizationPresentationBridge.clear()
+            }
             window.announceVisualizationRecovery("Selected source changed; prior analysis presentation is stale until this source is analyzed.")
             window.libraryPage.analyzeSelectedAudio.forceActiveFocus()
         }

@@ -11,3 +11,5 @@ AppDialogs 1.0 AppDialogs.qml
 AppShortcuts 1.0 AppShortcuts.qml
 OverlayHelpers 1.0 OverlayHelpers.qml
 LibraryHelpers 1.0 LibraryHelpers.qml
+GlowingAudioView 1.0 GlowingAudioView.qml
+DiagnosticsExpander 1.0 DiagnosticsExpander.qml

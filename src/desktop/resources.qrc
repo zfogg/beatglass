@@ -14,6 +14,8 @@
     <file alias="AppShortcuts.qml">qml/AppShortcuts.qml</file>
     <file alias="OverlayHelpers.qml">qml/OverlayHelpers.qml</file>
     <file alias="LibraryHelpers.qml">qml/LibraryHelpers.qml</file>
+    <file alias="GlowingAudioView.qml">qml/GlowingAudioView.qml</file>
+    <file alias="DiagnosticsExpander.qml">qml/DiagnosticsExpander.qml</file>
     <file alias="qmldir">qml/qmldir</file>
     <file alias="qml/V2Tokens.qml">qml/V2Tokens.qml</file>
     <file alias="qml/ThemeTokens.qml">qml/ThemeTokens.qml</file>

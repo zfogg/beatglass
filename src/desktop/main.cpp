@@ -19,8 +19,15 @@
 #include "analysis_job_bridge.hpp"
 #include "beatglass/library/detail/job_executor.hpp"
 #endif
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+#include "beatglass/capture/file_reader.hpp"
+#include "beatglass/core/file_analysis.hpp"
+#include "beatglass/core/musical_intelligence.hpp"
+#include "beatglass/core/track_analysis_codec.hpp"
+#endif
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -29,6 +36,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -189,8 +197,6 @@ int main(int argc, char** argv) {
   }
 #endif
 
-  // Platform-specific audio capture, endpoint discovery, playback, and overlay
-  // leaf drivers are selected at link time by CMake under src/desktop/platform/<os>/.
   beatglass::SourceEpochAllocator sourceEpochs;
   beatglass::desktop::EndpointBridge endpointSelection;
   beatglass::desktop::DjBridge djBridge(sourceEpochs);
@@ -264,9 +270,8 @@ int main(int argc, char** argv) {
 #endif
   if (!screenshotMode) {
     trayController.showTrayIcon();
+    endpointSelection.startWatching();
   }
-
-  endpointSelection.startWatching();
 
 #if BEATGLASS_SCREENSHOT_CLI_ENABLED
   std::unique_ptr<beatglass::desktop::ScreenshotCaptureSession> screenshotSession;
@@ -275,6 +280,110 @@ int main(int argc, char** argv) {
       std::cerr << "error: main desktop window is unavailable for screenshot capture\n";
       return 1;
     }
+
+    // Optional Debug-only visual inspection hooks driven by real analyzed audio files.
+    const QString winSizeEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_SIZE");
+    if (!winSizeEnv.isEmpty()) {
+      const auto parts = winSizeEnv.split('x');
+      if (parts.size() == 2) {
+        const int w = parts[0].toInt();
+        const int h = parts[1].toInt();
+        if (w >= 480 && h >= 420) {
+          mainWindow->resize(w, h);
+        }
+      }
+    }
+
+    const QString folderEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_FOLDER");
+    if (!folderEnv.isEmpty()) {
+      const QString absFolder = QFileInfo(folderEnv).absoluteFilePath();
+#ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
+      // Populate the real SQLite cache for audio files in the screenshot folder if not yet cached.
+      const QDir dir(absFolder);
+      const QStringList audioFiles = dir.entryList(
+          {QStringLiteral("*.wav"), QStringLiteral("*.flac"), QStringLiteral("*.mp3"),
+           QStringLiteral("*.aiff"), QStringLiteral("*.aif")},
+          QDir::Files, QDir::Name);
+      for (const QString& fileName : audioFiles) {
+        const QString absFile = dir.filePath(fileName);
+        const QVariantMap existing = analysisJob.cachedTrackSummary(absFile);
+        if (!existing.value(QStringLiteral("found")).toBool() ||
+            existing.value(QStringLiteral("stale")).toBool()) {
+          try {
+            const auto analyzed = beatglass::analyze_music_file(absFile.toStdString());
+            const auto payload = QString::fromStdString(beatglass::serialize_track_analysis_json(analyzed));
+            analysisJob.cacheTrackPayload(absFile, payload);
+          } catch (...) {}
+        }
+      }
+#endif
+      const QUrl folderUrl = QUrl::fromLocalFile(absFolder);
+      mainWindow->setProperty("browseFolder", folderUrl);
+    }
+
+    const QString trackEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_TRACK");
+    if (!trackEnv.isEmpty() && QFileInfo::exists(trackEnv)) {
+      try {
+        const auto absTrack = QFileInfo(trackEnv).absoluteFilePath();
+        bool loaded = false;
+#ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
+        loaded = analysisJob.loadCachedTrack(absTrack);
+        if (!loaded) {
+          const auto track = beatglass::analyze_music_file(absTrack.toStdString());
+          const auto json = QString::fromStdString(beatglass::serialize_track_analysis_json(track));
+          analysisJob.cacheTrackPayload(absTrack, json);
+          loaded = analysisJob.loadCachedTrack(absTrack);
+        }
+#endif
+        if (!loaded) {
+          const auto track = beatglass::analyze_music_file(absTrack.toStdString());
+          analysis.publishTrackAnalysis(track);
+          beatglass::VisualizationFrame vf{};
+          vf.epoch = 1;
+          vf.first_frame = 0;
+          vf.end_frame = std::max<std::uint64_t>(1, track.total_frames);
+          vf.sample_rate = track.sample_rate > 0 ? track.sample_rate : 44100;
+          for (unsigned i = 0; i < beatglass::VisualizationFrame::waveform_size && !track.waveform.empty(); ++i) {
+            const std::size_t idx = std::min<std::size_t>(
+                track.waveform.size() - 1,
+                (static_cast<std::size_t>(i) * track.waveform.size()) / beatglass::VisualizationFrame::waveform_size);
+            vf.minimum[i] = std::clamp(track.waveform[idx].minimum, -1.0f, 1.0f);
+            vf.maximum[i] = std::clamp(track.waveform[idx].maximum, -1.0f, 1.0f);
+          }
+          for (std::size_t k = 0; k < std::min<std::size_t>(track.spectrum.size(), beatglass::VisualizationFrame::spectrum_size); ++k) {
+            vf.magnitude[k] = track.spectrum[k];
+          }
+          trackVisualization.clear();
+          trackVisualization.apply(trackVisualization.generation(), 1, vf);
+        }
+        mainWindow->setProperty("selectedName", QFileInfo(absTrack).fileName());
+        mainWindow->setProperty("selectedAudioUrl", QUrl::fromLocalFile(absTrack));
+        mainWindow->setProperty("metadataStatus",
+            QStringLiteral("%1 | %2 Hz | %3 seconds")
+                .arg(analysis.format().isEmpty() ? QStringLiteral("AUDIO") : analysis.format())
+                .arg(analysis.sampleRate())
+                .arg(analysis.durationSeconds(), 0, 'f', 2));
+        mainWindow->setProperty("trackDetailOpen", true);
+        if (analysis.observedFrames() > 0) {
+          if (playbackSession.openSource(QUrl::fromLocalFile(absTrack), 1)) {
+            const qulonglong playFrame = analysis.observedFrames() / 3;
+            playbackSession.seek(playFrame, 2);
+          }
+        }
+      } catch (...) {}
+    }
+
+    const QString pageEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_PAGE").toLower();
+    if (pageEnv == QStringLiteral("dj")) {
+      if (auto* nav = mainWindow->findChild<QObject*>(QStringLiteral("navigation"))) {
+        nav->setProperty("currentIndex", 1);
+      }
+    } else if (pageEnv == QStringLiteral("settings")) {
+      if (auto* nav = mainWindow->findChild<QObject*>(QStringLiteral("navigation"))) {
+        nav->setProperty("currentIndex", 2);
+      }
+    }
+
     screenshotPlan.main_window = mainWindow;
 
     if (needsOverlayForScreenshot) {
@@ -283,12 +392,78 @@ int main(int argc, char** argv) {
         std::cerr << "error: overlay window is unavailable for screenshot capture\n";
         return 1;
       }
+      const QString ovSizeEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_OVERLAY_SIZE");
+      if (!ovSizeEnv.isEmpty()) {
+        const auto parts = ovSizeEnv.split('x');
+        if (parts.size() == 2) {
+          const int w = parts[0].toInt();
+          const int h = parts[1].toInt();
+          if (w >= 260 && h >= 170) overlayWindow->resize(w, h);
+        }
+      }
       screenshotPlan.overlay_window = overlayWindow;
       if (overlayController.available()) {
         overlayController.showOverlay();
       } else {
         overlayWindow->show();
       }
+    }
+
+    // Apply file-fed LiveMusicalPipeline replay AFTER overlay show/geometry sync
+    // so initial geometry announcement does not clear the live frame or mark it stale.
+    // Note: Debug screenshot mode feeds decoded PCM blocks causally through LiveMusicalPipeline
+    // (real beat phase, signal level, rolling key, live chord, and live visualization) for layout
+    // verification; it does not open a real OS loopback capture device.
+    const QString liveEnv = qEnvironmentVariable("BEATGLASS_SCREENSHOT_LIVE_FILE");
+    if (!liveEnv.isEmpty() && QFileInfo::exists(liveEnv)) {
+      try {
+        const auto absLive = QFileInfo(liveEnv).absoluteFilePath();
+        beatglass::FileReader reader(absLive.toStdString(), 1);
+        const auto meta = reader.metadata();
+        const std::uint32_t sr = meta.sample_rate > 0 ? meta.sample_rate : 44100;
+        const std::uint32_t ch = std::max<std::uint32_t>(1, meta.channels);
+        beatglass::LiveMusicalPipeline livePipeline("desktop-screenshot-live-replay");
+        std::vector<float> buf(512 * ch);
+        std::uint64_t simNowNs = 1000000000ULL;
+        std::optional<beatglass::PresentationUpdate> latestUpdate;
+        std::optional<beatglass::VisualizationFrame> latestVis;
+        const std::uint64_t stopAfterFrames =
+            meta.frames > static_cast<std::uint64_t>(sr) * 12 ? (meta.frames * 2) / 3 : meta.frames;
+        std::uint64_t fedFrames = 0;
+        for (;;) {
+          const auto read = reader.read(buf);
+          if (read.status != beatglass::FileReadStatus::data || read.block.format.channels == 0) break;
+          const std::size_t frames = read.block.samples.size() / read.block.format.channels;
+          const std::uint64_t durNs = (static_cast<std::uint64_t>(frames) * 1000000000ULL) / sr;
+          simNowNs += std::max<std::uint64_t>(1, durNs);
+          beatglass::LiveCaptureChunk chunk{};
+          chunk.epoch = read.block.epoch;
+          chunk.first_frame = read.block.first_frame;
+          chunk.sample_rate = read.block.format.sample_rate;
+          chunk.channels = read.block.format.channels;
+          chunk.host_time_ns = simNowNs;
+          chunk.host_time_valid = true;
+          chunk.discontinuity = read.block.discontinuity;
+          chunk.samples = read.block.samples;
+          livePipeline.ingest(chunk, simNowNs);
+          if (auto u = livePipeline.take_update()) latestUpdate = std::move(*u);
+          if (auto v = livePipeline.take_visualization()) latestVis = std::move(*v);
+          fedFrames += frames;
+          if (stopAfterFrames > 0 && fedFrames >= stopAfterFrames && latestUpdate && latestVis) break;
+        }
+        mainWindow->setProperty("lastSelectedEndpointId", endpointSelection.selectedEndpoint());
+        captureMonitor.syncStatus(QStringLiteral("Monitoring"));
+        if (latestUpdate) {
+          livePresentation.apply(*latestUpdate);
+        }
+        mainWindow->setProperty("overlayDisplayRecoveryPending", false);
+        mainWindow->setProperty("overlayCaptureEvidenceStale", false);
+        if (latestVis) {
+          liveVisualization.clear();
+          ++liveVisRevision;
+          liveVisualization.apply(liveVisualization.generation(), liveVisRevision, *latestVis);
+        }
+      } catch (...) {}
     }
 
     screenshotSession = std::make_unique<beatglass::desktop::ScreenshotCaptureSession>(std::move(screenshotPlan));

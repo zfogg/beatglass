@@ -61,444 +61,1584 @@ Item {
     property alias retryAnalysis: retryAnalysis
     property alias retryAdmittedAnalysis: retryAdmittedAnalysis
 
+    // Track detail interactive state
+    property string detailAudioMode: "waveform"
+    property bool showBeatMarkers: false
+    property real scrubPosition: 0.0
+
+    // Synchronize track detail playhead with live playback position
+    readonly property real activePlayheadPosition: {
+        const total = window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
+        if (window.playbackBridge && window.playbackMatchesSelection && window.playbackBridge.state !== "Stopped" && total > 0) {
+            return Math.max(0, Math.min(1, window.playbackBridge.currentFrame / total))
+        }
+        return Math.max(0, Math.min(1, scrubPosition))
+    }
+
+    readonly property real activeFrame: {
+        const total = window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
+        if (window.playbackBridge && window.playbackMatchesSelection && window.playbackBridge.state !== "Stopped") {
+            return window.playbackBridge.currentFrame
+        }
+        return total > 0 ? Math.floor(activePlayheadPosition * total) : 0
+    }
+
+    readonly property int activeChordIndex: {
+        if (!window.analysisPresentationBridge || !window.analysisPresentationBridge.hasResult) return -1
+        return window.analysisPresentationBridge.chordIndexAtFrame(activeFrame)
+    }
+
+    readonly property string activeChordLabel: {
+        if (!window.analysisPresentationBridge || !window.analysisPresentationBridge.hasResult) return "\u2014"
+        return window.analysisPresentationBridge.chordLabelAtFrame(activeFrame)
+    }
+
+    function formatClock(sec) {
+        if (!isFinite(sec) || sec < 0) return "\u2014"
+        const total = Math.floor(sec)
+        const m = Math.floor(total / 60)
+        const s = total % 60
+        return m + ":" + (s < 10 ? "0" : "") + s
+    }
+
+    function chordColor(index) {
+        const mod = index % 3
+        if (mod === 0) return window.activePink
+        if (mod === 1) return window.activeCyan
+        return window.activeGold
+    }
+
+    function seekToFrame(frame) {
+        const total = window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
+        const targetFrame = Math.max(0, Math.floor(frame))
+        if (window.playbackBridge && window.selectedAudioUrl.toString() !== "") {
+            const wasNativeRunning = window.playbackBridge.nativeRunning === true
+            if (window.playbackBridge.state === "Stopped") {
+                if (!window.playbackBridge.openSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1)) {
+                    window.announceCaptureRecoveryState("Selected Library source could not be opened for seeking.")
+                    return false
+                }
+            } else if (!window.playbackMatchesSelection) {
+                if (!window.playbackBridge.replaceSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1)) {
+                    window.announceCaptureRecoveryState("Selected Library source could not replace active playback; seek aborted.")
+                    return false
+                }
+            }
+            if (!window.playbackMatchesSelection) {
+                window.announceCaptureRecoveryState("Playback source does not match selected track; seek aborted.")
+                return false
+            }
+            if (!window.playbackBridge.seek(targetFrame, window.playbackBridge.epoch + 1)) {
+                window.announceCaptureRecoveryState("Playback seek failed for the selected track.")
+                return false
+            }
+            if (wasNativeRunning && !window.playbackBridge.nativeRunning) {
+                const sr = window.analysisPresentationBridge && window.analysisPresentationBridge.sampleRate > 0
+                    ? window.analysisPresentationBridge.sampleRate : 44100
+                window.playbackBridge.startNative(window.playbackBridge.epoch, sr, 2, 4096)
+            }
+        }
+        if (total > 0) {
+            scrubPosition = Math.max(0, Math.min(1, targetFrame / total))
+        }
+        return true
+    }
+
+    function seekToFraction(frac) {
+        const clamped = Math.max(0, Math.min(1, frac))
+        scrubPosition = clamped
+        const total = window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
+        if (total > 0) {
+            seekToFrame(Math.floor(clamped * total))
+        }
+    }
+
+    function selectSortField(field) {
+        if (window.librarySortField === field) {
+            window.sortDescending = !window.sortDescending
+        } else {
+            window.librarySortField = field
+            window.sortDescending = false
+        }
+    }
+
+    // Hydrate Library catalog rows with fast SQLite cache summaries and sort by Name / BPM / Key / Duration.
+    readonly property var enrichedSortedRows: {
+        const _ver = window.trackCacheVersion
+        const rows = window.catalogRows || []
+        const field = window.librarySortField
+        const desc = window.sortDescending
+        const jobBridge = window.analysisJobBridge
+        const activeSource = jobBridge ? jobBridge.sourcePath : ""
+        const activeRunning = jobBridge && (jobBridge.status === "Queued" || jobBridge.status === "Running")
+
+        const enriched = []
+        for (let i = 0; i < rows.length; ++i) {
+            const r = rows[i]
+            let bpm = 0
+            let keyLabel = ""
+            let shortKey = ""
+            let camelot = ""
+            let duration = r.durationSeconds !== undefined ? r.durationSeconds : -1
+            let statusText = "Not analyzed"
+            let statusKind = "muted"
+            let camelotRank = 999
+
+            if (!r.folder && jobBridge && jobBridge.cachedTrackSummary !== undefined) {
+                const summary = jobBridge.cachedTrackSummary(r.path)
+                if (activeRunning && activeSource === r.path) {
+                    statusText = "Analyzing"
+                    statusKind = "info"
+                } else if (summary && summary.found) {
+                    bpm = summary.bpm || 0
+                    keyLabel = summary.key || ""
+                    shortKey = summary.shortKey || ""
+                    camelot = summary.camelot || ""
+                    if (summary.durationSeconds > 0) duration = summary.durationSeconds
+                    statusText = "Analyzed"
+                    statusKind = "good"
+                    camelotRank = jobBridge.camelotSortIndex(camelot !== "" ? camelot : keyLabel)
+                } else if (summary && summary.stale) {
+                    statusText = "Source changed"
+                    statusKind = "warn"
+                }
+            } else if (r.folder) {
+                statusText = "Folder"
+                statusKind = "muted"
+            }
+
+            enriched.push({
+                name: r.name,
+                title: r.title || r.name,
+                artist: r.artist || "",
+                path: r.path,
+                folder: !!r.folder,
+                audio: !!r.audio,
+                format: r.format || "",
+                bytes: r.bytes || 0,
+                duration: duration,
+                bpm: bpm,
+                keyLabel: keyLabel,
+                shortKey: shortKey,
+                camelot: camelot,
+                camelotRank: camelotRank,
+                statusText: statusText,
+                statusKind: statusKind
+            })
+        }
+
+        enriched.sort(function(a, b) {
+            if (a.folder !== b.folder) return a.folder ? -1 : 1
+            let cmp = 0
+            if (field === "bpm") {
+                const av = a.bpm > 0 ? a.bpm : (desc ? -1 : 99999)
+                const bv = b.bpm > 0 ? b.bpm : (desc ? -1 : 99999)
+                cmp = av - bv
+            } else if (field === "key") {
+                const av = a.camelotRank < 999 ? a.camelotRank : (desc ? -1 : 9999)
+                const bv = b.camelotRank < 999 ? b.camelotRank : (desc ? -1 : 9999)
+                cmp = av - bv
+            } else if (field === "duration") {
+                const av = a.duration > 0 ? a.duration : (desc ? -1 : 999999)
+                const bv = b.duration > 0 ? b.duration : (desc ? -1 : 999999)
+                cmp = av - bv
+            } else if (field === "status") {
+                cmp = a.statusText.localeCompare(b.statusText)
+            } else {
+                cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+            }
+            if (cmp === 0) cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+            return desc ? -cmp : cmp
+        })
+        return enriched
+    }
+
+    readonly property int audioRowCount: {
+        let n = 0
+        for (let i = 0; i < enrichedSortedRows.length; ++i)
+            if (enrichedSortedRows[i].audio) ++n
+        return n
+    }
+    readonly property int analyzedRowCount: {
+        let n = 0
+        for (let i = 0; i < enrichedSortedRows.length; ++i)
+            if (enrichedSortedRows[i].statusKind === "good") ++n
+        return n
+    }
+    readonly property int attentionRowCount: {
+        let n = 0
+        for (let i = 0; i < enrichedSortedRows.length; ++i)
+            if (enrichedSortedRows[i].statusKind === "warn") ++n
+        return n
+    }
+
+    function openTrackRow(row, openDetail) {
+        if (!row) return
+        if (row.folder) {
+            window.clearSelectedAudio()
+            window.browseFolder = window.localFolderUrl(row.path)
+            if (window.libraryPreferencesBridge) window.libraryPreferencesBridge.folder = row.path
+            return
+        }
+        const url = window.localFolderUrl(row.path)
+        window.selectedName = row.name
+        window.selectedAudioUrl = url
+        window.metadataRetryPending = false
+        scrubPosition = 0.0
+        if (window.metadataBridge) window.metadataBridge.inspect(url)
+        let loadedFromCache = false
+        if (window.analysisJobBridge && window.analysisJobBridge.loadCachedTrack !== undefined) {
+            loadedFromCache = window.analysisJobBridge.loadCachedTrack(row.path)
+        }
+        if (!loadedFromCache) {
+            if (window.analysisPresentationBridge && window.analysisPresentationBridge.clear)
+                window.analysisPresentationBridge.clear()
+            if (window.trackVisualizationPresentationBridge && window.trackVisualizationPresentationBridge.clear)
+                window.trackVisualizationPresentationBridge.clear()
+            if (openDetail && window.analysisJobBridge && window.analysisJobBridge.submitSelectedFile !== undefined) {
+                window.analysisJobBridge.submitSelectedFile(row.path)
+            }
+        }
+        if (openDetail) {
+            window.trackDetailOpen = true
+        }
+    }
+
+    Connections {
+        target: window.analysisJobBridge
+        function onTrackCacheUpdated(path) {
+            window.trackCacheVersion += 1
+        }
+        function onCacheChanged() {
+            window.trackCacheVersion += 1
+        }
+    }
+
     ScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
         clip: true
+
         ColumnLayout {
-            width: parent.width - 48
-            x: 24
-            y: 20
-            spacing: 12
-            Label {
-                text: "Library"
-                color: window.activeFg
-                font.pixelSize: 26
-                font.bold: true
-                Accessible.name: "Library"
-                Accessible.role: Accessible.Heading
-                ToolTip.text: "Browse local audio files and folders"
-            }
-            Label {
-                objectName: "catalogStatus"
-                color: window.activeMuted
-                font.pixelSize: 13
-                text: window.browseFolder.toString() !== "" && root.files.count > 0 ? (root.files.count + " catalog entries shown. Use the search field or open a folder to browse.") : "Choose a folder to browse local audio files."
-                wrapMode: Text.WordWrap
+            width: parent.width - (window.compactWindow ? 32 : 64)
+            x: window.compactWindow ? 16 : 32
+            y: window.compactWindow ? 20 : 28
+            spacing: 18
+
+            // ================================================================
+            // VIEW A: TRACK DETAILS (matches images/screenshots/track-analysis.png)
+            // ================================================================
+            ColumnLayout {
+                visible: window.trackDetailOpen
                 Layout.fillWidth: true
-                Accessible.name: "Library catalog status"
-                Accessible.role: Accessible.StaticText
-                ToolTip.text: "Current catalog result count"
-                Accessible.description: text
-            }
-            Label {
-                id: librarySelectionStatus
-                objectName: "librarySelectionStatus"
-                color: window.activeFg
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                activeFocusOnTab: true
-                text: window.selectedAudioUrl.toString() === "" ? "No Library source selected." : "Selected source: " + window.selectedName
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                Accessible.name: "Library selection status: " + text
-                Accessible.role: Accessible.StaticText
-                Accessible.description: window.selectedAudioUrl.toString() === "" ? "No audio source is selected. Choose an audio file from the browser." : text + ". Playback and analysis actions apply to this source."
-                ToolTip.text: Accessible.description
-            }
-            Label {
-                id: libraryShortcutHelp
-                objectName: "libraryShortcutHelp"
-                activeFocusOnTab: true
-                color: window.activeMuted
-                font.pixelSize: 11
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                text: "Shortcuts: Ctrl+Alt+Shift+H help · Ctrl+F filter · Ctrl+Alt+Shift+Backspace clear filter · Ctrl+Alt+Shift+I folder path · Ctrl+Alt+Shift+W parent action · Ctrl+Alt+Shift+Z recursive action · Ctrl+Alt+Shift+J return action · Ctrl+Alt+Shift+B return now · Ctrl+Alt+Shift+K recursive analysis · Ctrl+Alt+Shift+U batch status · Ctrl+Alt+Shift+V recovery status · Ctrl+Alt+Shift+X admission status · Ctrl+Alt+Shift+G analysis progress · Ctrl+Alt+Shift+T analysis source · Ctrl+Alt+Shift+0 analysis freshness · Ctrl+Alt+Shift+9 analysis provenance · Ctrl+Alt+Shift+8 analysis uncertainty · Ctrl+Alt+Shift+7 analysis failure · Ctrl+Alt+Shift+6 queue progress · Ctrl+Alt+Shift+5 batch progress · Ctrl+Alt+Shift+4 batch result · Ctrl+Alt+Shift+3 publication summary · Ctrl+Alt+Shift+2 batch source · Ctrl+Alt+Shift+1 recovery action · Ctrl+Alt+Shift+F metadata error · Ctrl+Alt+L browser · Ctrl+Alt+Shift+L results · Ctrl+Alt+Shift+O sort control · Ctrl+Alt+Shift+M metadata status · Ctrl+Alt+Shift+N analysis action · Ctrl+Alt+Shift+Y playback action · Ctrl+Alt+Shift+Q refresh action · Ctrl+Alt+Shift+D folder chooser · Ctrl+Alt+Shift+C catalog status · Ctrl+Alt+Shift+E selection status · Ctrl+Alt+R recursive catalog · Ctrl+Alt+Up parent folder · Ctrl+R refresh folder · Ctrl+Alt+S reverse name order · Ctrl+Alt+Backspace clear selection"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                Accessible.name: "Library keyboard shortcut help"
-                Accessible.role: Accessible.StaticText
-                Accessible.description: "Keyboard shortcuts for filtering, focusing results, reversing sort order, and clearing the current selection."
-                ToolTip.text: Accessible.description
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 8
-                Button {
-                    id: chooseFolder
-                    text: "Choose folder…"
-                    objectName: "chooseFolder"
-                    leftPadding: 12
-                    rightPadding: 12
-                    activeFocusOnTab: true
-                    Accessible.name: "Choose audio folder"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Choose a local folder to browse"
-                    ToolTip.text: "Choose a local folder to browse"
-                    onClicked: window.openLibraryFolderChooser()
-                }
-                Button {
-                    id: addFolder
-                    objectName: "addFolder"
-                    text: "Add folder…"
-                    leftPadding: 12
-                    rightPadding: 12
-                    activeFocusOnTab: true
-                    Accessible.name: "Add music folder"
-                    Accessible.description: "Choose a local music folder, validate it, and scan supported audio without changing your files."
-                    onClicked: window.dialogs.addFolderPicker.open()
-                }
-                Button {
-                    id: addFolderRecursively
-                    text: "Add folder recursively"
-                    objectName: "addFolderRecursively"
-                    leftPadding: 12
-                    rightPadding: 12
-                    activeFocusOnTab: true
-                    enabled: window.libraryCatalogBridge !== null && window.browseFolder.toString() !== ""
-                    Accessible.name: "Add folder recursively"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Enumerate supported audio files in this folder and all descendant folders without following links."
-                    ToolTip.text: "Enumerate supported audio files in this folder and all descendant folders"
-                    onClicked: {
-                            navigation.currentIndex = 0
-                            window.clearSelectedAudio()
-                            browser.currentIndex = -1
-                        window.recursiveCatalogRows = window.configuredLibraryFolders().length > 0
-                            ? window.scanConfiguredLibraryFolders()
-                            : window.libraryCatalogBridge.browseRecursive(window.browseFolder, search.text)
-                        window.recursiveCatalogActive = true
-                        window.catalogDiagnostic = window.libraryCatalogBridge.lastDiagnostic
-                        window.announceVisualizationRecovery(window.recursiveCatalogRows.length + " recursive catalog entries found; use the folder browser to inspect or select a source.")
-                        recursiveResultsView.forceActiveFocus()
-                    }
-                }
-                Button {
-                    id: parentFolder
-                    text: "Up"
-                    objectName: "parentFolder"
-                    activeFocusOnTab: true
-                    enabled: window.browseFolder.toString() !== "" && root.files.parentFolder.toString() !== ""
-                    onClicked: window.navigateLibraryParentFolder()
-                    Accessible.name: "Go to parent folder"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Go to the parent folder"
-                    ToolTip.text: "Go to the parent folder"
-                }
-                Button {
-                    id: refreshFolder
-                    text: "Refresh"
-                    objectName: "refreshFolder"
-                    activeFocusOnTab: true
-                    enabled: window.browseFolder.toString() !== ""
-                    Accessible.name: "Refresh folder contents"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Re-read the current folder so newly added, removed, or changed audio files are reflected."
-                    ToolTip.text: "Refresh the current folder contents"
-                    onClicked: {
-                        root.files.refresh()
-                        window.refreshCatalog()
-                        window.resetLibraryBrowserSelection("Folder contents refreshed; entry selection cleared.")
-                    }
-                }
-                Button {
-                    id: clearSavedFolder
-                    objectName: "clearSavedFolder"
-                    text: "Forget folder"
-                    enabled: typeof libraryPreferences !== "undefined" && libraryPreferences.folder !== ""
-                    Accessible.name: "Forget saved Library folder"
-                    Accessible.description: "Clear the persisted Library folder without modifying audio files."
-                    onClicked: {
-                        libraryPreferences.clearFolder()
-                        window.clearSelectedAudio()
-                        window.browseFolder = ""
-                        window.announceVisualizationRecovery("Saved Library folder cleared; choose a folder to browse.")
-                        clearSavedFolder.forceActiveFocus()
-                    }
-                }
-            }
-            Label {
-                id: folderPath
-                objectName: "folderPath"
-                activeFocusOnTab: true
-                color: window.activeMuted
-                font.pixelSize: 12
-                text: window.browseFolder.toString() || "No folder selected"
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-                Accessible.name: "Current folder: " + text
-                Accessible.role: Accessible.StaticText
-                ToolTip.text: "Current folder path"
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                TextField {
-                    id: search
-                    objectName: "search"
-                    placeholderText: "Filter file names"
-                    Accessible.name: "Filter file names"
-                    Accessible.role: Accessible.EditableText
-                    Accessible.description: "Filter the current folder by audio or folder name"
-                    ToolTip.text: "Filter the current folder by audio or folder name"
+                spacing: 18
+
+                // Header
+                RowLayout {
                     Layout.fillWidth: true
-                    onTextChanged: { window.refreshCatalog(); browser.currentIndex = -1 }
-                    onAccepted: { navigation.currentIndex = 0; window.announceVisualizationRecovery(root.files.count + " Library entries match the filter."); browser.forceActiveFocus() }
-                    Keys.onEscapePressed: function(event) { window.clearLibraryFilter(browser); event.accepted = true }
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Label {
+                            text: "BEATGLASS / TRACK DETAILS"
+                            color: window.activeViolet
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.4
+                        }
+                        Label {
+                            text: "Track details"
+                            color: window.activeFg
+                            font.pixelSize: window.compactWindow ? 24 : 28
+                            font.bold: true
+                        }
+                        Label {
+                            text: window.selectedAudioUrl.toString() !== ""
+                                ? window.urlToLocalPath(window.selectedAudioUrl)
+                                : "No track selected"
+                            color: window.activeMuted
+                            font.pixelSize: 12
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                        }
+                    }
+                    RowLayout {
+                        spacing: 10
+                        Layout.alignment: Qt.AlignBottom
+                        Button {
+                            objectName: "reanalyzeTrackButton"
+                            text: "Reanalyze"
+                            implicitHeight: 36
+                            leftPadding: 14; rightPadding: 14
+                            enabled: window.selectedAudioUrl.toString() !== "" && window.analysisJobBridge !== null
+                            contentItem: Text {
+                                text: parent.text; color: window.activeFg; font.pixelSize: 13
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: parent.hovered ? window.activeSelected : window.activeSurfaceRaised
+                                border.color: window.activeBorder; border.width: 1
+                            }
+                            onClicked: {
+                                const p = window.urlToLocalPath(window.selectedAudioUrl)
+                                if (window.analysisJobBridge.reanalyzeSelectedFile !== undefined)
+                                    window.analysisJobBridge.reanalyzeSelectedFile(p)
+                                else
+                                    window.analysisJobBridge.submitSelectedFile(p)
+                            }
+                        }
+                        Button {
+                            objectName: "backToLibraryButton"
+                            text: "Back to library"
+                            implicitHeight: 36
+                            leftPadding: 14; rightPadding: 14
+                            contentItem: Text {
+                                text: parent.text; color: window.activeFg; font.pixelSize: 13
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: parent.hovered ? window.activeSelected : window.activeSurfaceRaised
+                                border.color: window.activeBorder; border.width: 1
+                            }
+                            onClicked: window.trackDetailOpen = false
+                        }
+                    }
                 }
-                Button {
-                    id: sortOrder
-                    objectName: "sortOrder"
-                    text: window.sortDescending ? "Name ↓" : "Name ↑"
-                    activeFocusOnTab: true
-                    Accessible.name: "Reverse name sort order"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Current order: " + (window.sortDescending ? "descending" : "ascending") + ". Activate to reverse file-name order."
-                    ToolTip.text: "Reverse file-name sort order"
-                    onClicked: window.toggleLibrarySort(sortOrder)
+
+                // Track hero block (square mint music note + title + format/duration + status pills)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 18
+
+                    Rectangle {
+                        Layout.preferredWidth: window.compactWindow ? 64 : 88
+                        Layout.preferredHeight: window.compactWindow ? 64 : 88
+                        radius: 8
+                        color: window.activeSelected
+                        Label {
+                            anchors.centerIn: parent
+                            text: "\u266b"
+                            color: window.activeAccent
+                            font.pixelSize: window.compactWindow ? 28 : 38
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label {
+                            text: {
+                                const fmt = window.analysisPresentationBridge && window.analysisPresentationBridge.format !== ""
+                                    ? window.analysisPresentationBridge.format : "AUDIO"
+                                const dur = window.analysisPresentationBridge && window.analysisPresentationBridge.durationSeconds > 0
+                                    ? root.formatClock(window.analysisPresentationBridge.durationSeconds) : "\u2014"
+                                return "SELECTED TRACK \u00b7 " + fmt + " \u00b7 " + dur
+                            }
+                            color: window.activeViolet
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.3
+                        }
+                        Label {
+                            text: {
+                                const n = window.selectedName || "No file selected"
+                                const dot = n.lastIndexOf(".")
+                                return dot > 0 ? n.slice(0, dot) : n
+                            }
+                            color: window.activeFg
+                            font.pixelSize: window.compactWindow ? 20 : 25
+                            font.bold: true
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        Label {
+                            text: window.selectedName || ""
+                            color: window.activeMuted
+                            font.pixelSize: 12
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Rectangle {
+                                radius: 4
+                                color: "transparent"
+                                border.color: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult ? window.activeAccent : window.activeCyan
+                                border.width: 1
+                                implicitWidth: statusPillLabel.implicitWidth + 14
+                                implicitHeight: 24
+                                Label {
+                                    id: statusPillLabel
+                                    anchors.centerIn: parent
+                                    text: window.analysisJobBridge && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running")
+                                        ? "Analyzing\u2026"
+                                        : (window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult ? "Analysis completed" : "Not analyzed")
+                                    color: parent.border.color
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                            }
+                            Rectangle {
+                                visible: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult
+                                radius: 4
+                                color: "transparent"
+                                border.color: window.analysisPresentationBridge && window.analysisPresentationBridge.harmonyUncertainty === "confident"
+                                    ? window.activeCyan : window.activeGold
+                                border.width: 1
+                                implicitWidth: tonalPillLabel.implicitWidth + 14
+                                implicitHeight: 24
+                                Label {
+                                    id: tonalPillLabel
+                                    anchors.centerIn: parent
+                                    text: {
+                                        if (!window.analysisPresentationBridge) return ""
+                                        const cam = window.analysisPresentationBridge.camelot
+                                        const unc = window.analysisPresentationBridge.harmonyUncertainty
+                                        const uncTitle = unc.charAt(0).toUpperCase() + unc.slice(1)
+                                        return (cam !== "" ? (cam + " \u00b7 ") : "") + uncTitle + " tonal evidence"
+                                    }
+                                    color: parent.border.color
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Label { text: "Name"; font.bold: true; Layout.fillWidth: true; Accessible.name: "File name column"; Accessible.role: Accessible.ColumnHeader; ToolTip.text: "Audio file or folder name" }
-                Label { text: "Type"; font.bold: true; Layout.preferredWidth: 100; Accessible.name: "File type column"; Accessible.role: Accessible.ColumnHeader; ToolTip.text: "Audio format or folder type" }
-            }
-            Label {
-                id: catalogResultCount
-                objectName: "catalogResultCount"
-                activeFocusOnTab: true
-                text: window.browseFolder.toString() === "" ? "Catalog: choose a folder" : window.recursiveCatalogActive ? "Recursive catalog: " + window.recursiveCatalogRows.length + " entries" : "Catalog: " + window.catalogRows.length + " matching entries"
-                Accessible.name: "Catalog results: " + text
-                Accessible.role: Accessible.StaticText
-                Accessible.description: text
-                ToolTip.text: "Current filtered catalog result count"
-            }
-            Label {
-                objectName: "libraryBatchRecoveryBanner"
-                visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount > 0
-                text: visible ? ("Analysis batch: " + window.analysisJobBridge.status
-                      + " · accepted " + window.analysisJobBridge.batchAcceptedCount
-                      + " · complete " + window.analysisJobBridge.batchCompletedCount
-                      + " · failed " + window.analysisJobBridge.batchFailedCount
-                      + " · cancelled " + window.analysisJobBridge.batchCancelledCount
-                      + ((window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? " · recovery actions available below" : "")) : ""
-                Accessible.name: "Library analysis batch recovery: " + text
-                Accessible.role: Accessible.StaticText
-                Accessible.description: visible && (window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? text + ". Retry or discard the retained batch in the selected source panel; the prior result is cleared before retry." : visible ? text + ". Progress updates as worker outcomes are published." : "No analysis batch is active."
-                ToolTip.text: visible ? Accessible.description : "Library analysis batch status"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-            Label {
-                objectName: "libraryStorageRecoveryHealth"
-                visible: typeof storageRecovery !== "undefined"
-                text: visible ? ("Library storage: " + storageRecovery.status
-                      + (storageRecovery.retryableRunIds.length > 0 ? " · " + storageRecovery.retryableRunIds.length + " saved run(s)" : " · no saved runs")) : ""
-                Accessible.name: "Library storage recovery health"
-                Accessible.role: Accessible.StaticText
-                Accessible.description: visible && (storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0)
-                    ? text + ". Reopen storage before retrying or discarding saved analysis runs."
-                    : visible ? text + ". Saved recovery state is synchronized with the Library controls." : "Storage recovery health is unavailable."
-                ToolTip.text: visible ? Accessible.description : "Library storage recovery health"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-            Label {
-                objectName: "libraryPlaybackRecoveryStatus"
-                visible: window.playbackBridge !== null && window.selectedAudioUrl.toString() !== ""
-                text: visible ? ("Library playback: " + window.playbackBridge.state + (window.playbackMatchesSelection ? " · selected source" : " · another source is open")) : ""
-                Accessible.name: "Library playback recovery status"
-                Accessible.role: Accessible.StaticText
-                Accessible.description: visible && !window.playbackMatchesSelection ? text + ". Reopen selected playback to align the source before seeking." : visible ? text + ". Playback controls operate on the selected source." : "Playback status is unavailable."
-                ToolTip.text: visible ? Accessible.description : "Library playback recovery status"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-            Frame {
-                objectName: "browserFrame"
-                Layout.fillWidth: true
-                Layout.preferredHeight: 220
-                Layout.minimumHeight: 160
-                visible: !window.recursiveCatalogActive
-                background: Rectangle {
+
+                // Big three-column Metrics Strip (TEMPO mint / TRACK KEY cyan / CHORD AT timestamp pink)
+                Rectangle {
+                    Layout.fillWidth: true
+                    radius: 8
                     color: window.activeSurface
                     border.color: window.activeBorder
                     border.width: 1
-                    radius: window.v2Tokens.radiusLg
+                    implicitHeight: metricsGrid.implicitHeight + 36
+
+                    GridLayout {
+                        id: metricsGrid
+                        anchors.fill: parent
+                        anchors.margins: window.compactWindow ? 14 : 18
+                        columns: 3
+                        columnSpacing: window.compactWindow ? 12 : 20
+                        rowSpacing: 10
+
+                        // Col 1: TEMPO (mint)
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            spacing: 5
+                            Label {
+                                text: "TEMPO"
+                                color: window.activeMuted
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                            }
+                            RowLayout {
+                                spacing: 6
+                                Label {
+                                    objectName: "trackDetailBpm"
+                                    text: window.analysisPresentationBridge ? window.analysisPresentationBridge.bpm : "\u2014"
+                                    color: window.activeAccent
+                                    font.pixelSize: window.compactWindow ? 22 : 28
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: "BPM"
+                                    color: window.activeMuted
+                                    font.pixelSize: window.compactWindow ? 11 : 13
+                                    font.bold: true
+                                    Layout.alignment: Qt.AlignBaseline
+                                }
+                            }
+                            Label {
+                                text: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult
+                                    ? ("Beat estimate \u00b7 " + window.analysisPresentationBridge.beatCount + " beats (" + window.analysisPresentationBridge.tempoUncertainty + ")")
+                                    : "Analyze track for beat estimate"
+                                color: window.activeMuted
+                                font.pixelSize: window.compactWindow ? 11 : 12
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        // Col 2: TRACK KEY + Camelot (cyan)
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            spacing: 5
+                            Label {
+                                text: "TRACK KEY"
+                                color: window.activeMuted
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                            }
+                            RowLayout {
+                                spacing: 6
+                                Label {
+                                    objectName: "trackDetailKey"
+                                    text: window.analysisPresentationBridge ? window.analysisPresentationBridge.key : "Unknown"
+                                    color: window.activeCyan
+                                    font.pixelSize: window.compactWindow ? 20 : 26
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    visible: window.analysisPresentationBridge && window.analysisPresentationBridge.camelot !== ""
+                                    radius: 4
+                                    color: window.activeSelected
+                                    border.color: window.activeCyan
+                                    border.width: 1
+                                    implicitWidth: detailCamLabel.implicitWidth + 10
+                                    implicitHeight: 22
+                                    Label {
+                                        id: detailCamLabel
+                                        anchors.centerIn: parent
+                                        text: window.analysisPresentationBridge ? window.analysisPresentationBridge.camelot : ""
+                                        color: window.activeCyan
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                            Label {
+                                text: window.analysisPresentationBridge && window.analysisPresentationBridge.alternativeKey !== ""
+                                    ? ("Alternative: " + window.analysisPresentationBridge.alternativeKey
+                                       + (window.analysisPresentationBridge.alternativeCamelot !== "" ? " (" + window.analysisPresentationBridge.alternativeCamelot + ")" : "")
+                                       + " \u00b7 " + window.analysisPresentationBridge.harmonyUncertainty)
+                                    : "Track-level harmonic analysis"
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        // Col 3: CURRENT CHORD AT PLAYHEAD (pink)
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            spacing: 5
+                            Label {
+                                text: {
+                                    const dur = window.analysisPresentationBridge ? window.analysisPresentationBridge.durationSeconds : 0
+                                    const curSec = dur > 0 ? root.activePlayheadPosition * dur : 0
+                                    return "CHORD AT " + root.formatClock(curSec)
+                                }
+                                color: window.activeMuted
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                            }
+                            Label {
+                                objectName: "trackDetailChord"
+                                text: root.activeChordLabel
+                                color: window.activePink
+                                font.pixelSize: window.compactWindow ? 22 : 28
+                                font.bold: true
+                            }
+                            Label {
+                                text: window.analysisPresentationBridge && window.analysisPresentationBridge.chords.length > 0
+                                    ? (window.analysisPresentationBridge.chords.length + " chord segments \u00b7 click strip to seek")
+                                    : "No chord segments detected"
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
                 }
-                Accessible.name: "Library folder browser"
-                Accessible.role: Accessible.Grouping
-                Accessible.description: "Browse folders and audio files in the current location."
-                ToolTip.text: "Library folder and audio-file browser"
+
+                // Chord Timeline + Glowing Audio View + Clean Player Card (matches track-analysis.png)
+                Frame {
+                    Layout.fillWidth: true
+                    padding: 22
+                    background: Rectangle {
+                        color: window.activeSurface
+                        border.color: window.activeBorder
+                        border.width: 1
+                        radius: 10
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 16
+
+                        // Chord timeline header
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                spacing: 3
+                                Label {
+                                    text: "Chord timeline"
+                                    color: window.activeFg
+                                    font.pixelSize: 18
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: "Estimated changes \u00b7 select a point to seek"
+                                    color: window.activeMuted
+                                    font.pixelSize: 12
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                            Button {
+                                objectName: "toggleBeatMarkersButton"
+                                text: root.showBeatMarkers ? "Hide beat markers" : "Show beat markers"
+                                checkable: true
+                                checked: root.showBeatMarkers
+                                implicitHeight: 34
+                                leftPadding: 14; rightPadding: 14
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: root.showBeatMarkers ? window.activeAccentText : window.activeFg
+                                    font.pixelSize: 12; font.bold: root.showBeatMarkers
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.showBeatMarkers ? window.activeAccent : (parent.hovered ? window.activeSelected : window.activeSurfaceRaised)
+                                    border.color: root.showBeatMarkers ? window.activeAccent : window.activeBorder
+                                    border.width: 1
+                                }
+                                onClicked: root.showBeatMarkers = !root.showBeatMarkers
+                            }
+                        }
+
+                        // Genuinely seekable Chord Strip synchronized with playback
+                        Rectangle {
+                            objectName: "seekableChordStrip"
+                            Layout.fillWidth: true
+                            implicitHeight: 76
+                            radius: 6
+                            color: window.activeSurfaceRaised
+                            border.color: window.activeBorder
+                            border.width: 1
+                            clip: true
+
+                            Flickable {
+                                id: chordFlick
+                                anchors.fill: parent
+                                contentWidth: Math.max(width, chordRow.implicitWidth)
+                                contentHeight: height
+                                clip: true
+                                flickableDirection: Flickable.HorizontalFlick
+                                visible: window.analysisPresentationBridge && window.analysisPresentationBridge.chords.length > 0
+
+                                Row {
+                                    id: chordRow
+                                    height: parent.height
+                                    spacing: 0
+                                    Repeater {
+                                        model: window.analysisPresentationBridge ? window.analysisPresentationBridge.chords : []
+                                        delegate: Rectangle {
+                                            id: chordCell
+                                            required property int index
+                                            required property var modelData
+                                            readonly property bool isCurrent: index === root.activeChordIndex
+                                            width: Math.max(96, chordFlick.width / Math.min(8, Math.max(1, window.analysisPresentationBridge.chords.length)))
+                                            height: chordRow.height
+                                            color: isCurrent ? window.activeSelected : (chordHover.containsMouse ? Qt.lighter(window.activeSurfaceRaised, 1.12) : "transparent")
+
+                                            // Top 3px mint accent highlight rule on current chord
+                                            Rectangle {
+                                                visible: chordCell.isCurrent
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                height: 3
+                                                color: window.activeAccent
+                                            }
+                                            // Right hairline divider
+                                            Rectangle {
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                anchors.right: parent.right
+                                                width: 1
+                                                color: window.activeBorder
+                                            }
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.margins: 12
+                                                spacing: 8
+                                                Label {
+                                                    text: modelData.label
+                                                    color: root.chordColor(index)
+                                                    font.pixelSize: 18
+                                                    font.bold: true
+                                                }
+                                                Label {
+                                                    text: root.formatClock(modelData.startSeconds)
+                                                    color: window.activeMuted
+                                                    font.pixelSize: 11
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: chordHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.seekToFrame(modelData.startFrame)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: !window.analysisPresentationBridge || window.analysisPresentationBridge.chords.length === 0
+                                text: "Analyze this track to populate seekable timestamped chord segments."
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        // Audio View header + Waveform / FFT toggle pills
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Audio view"
+                                color: window.activeFg
+                                font.pixelSize: 13
+                                font.bold: true
+                            }
+                            Label {
+                                text: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult
+                                    ? "\u00b7 click or drag to scrub" : "\u00b7 waiting for analysis"
+                                color: window.activeMuted
+                                font.pixelSize: 11
+                                Layout.fillWidth: true
+                            }
+                            Row {
+                                spacing: 6
+                                Button {
+                                    text: "Waveform"
+                                    implicitHeight: 28
+                                    leftPadding: 12; rightPadding: 12
+                                    onClicked: root.detailAudioMode = "waveform"
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.detailAudioMode === "waveform" ? window.activeAccentText : window.activeMuted
+                                        font.pixelSize: 12; font.bold: root.detailAudioMode === "waveform"
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: root.detailAudioMode === "waveform" ? window.activeAccent : window.activeSurfaceRaised
+                                        border.color: root.detailAudioMode === "waveform" ? window.activeAccent : window.activeBorder
+                                        border.width: 1
+                                    }
+                                }
+                                Button {
+                                    text: "FFT"
+                                    implicitHeight: 28
+                                    leftPadding: 12; rightPadding: 12
+                                    onClicked: root.detailAudioMode = "spectrum"
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.detailAudioMode === "spectrum" ? window.activeAccentText : window.activeMuted
+                                        font.pixelSize: 12; font.bold: root.detailAudioMode === "spectrum"
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: root.detailAudioMode === "spectrum" ? window.activeAccent : window.activeSurfaceRaised
+                                        border.color: root.detailAudioMode === "spectrum" ? window.activeAccent : window.activeBorder
+                                        border.width: 1
+                                    }
+                                }
+                            }
+                        }
+
+                        // Glowing rounded-bar Waveform / FFT canvas synchronized with playback & chords
+                        GlowingAudioView {
+                            objectName: "trackDetailAudioView"
+                            window: root.window
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: window.compactWindow ? 88 : 112
+                            viewMode: root.detailAudioMode
+                            showBeatMarkers: root.showBeatMarkers
+                            waveformData: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult && window.analysisPresentationBridge.waveform.length > 0
+                                ? window.analysisPresentationBridge.waveform
+                                : (window.trackVisualizationPresentationBridge ? window.trackVisualizationPresentationBridge.waveform : [])
+                            spectrumData: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult && window.analysisPresentationBridge.spectrum.length > 0
+                                ? window.analysisPresentationBridge.spectrum
+                                : (window.trackVisualizationPresentationBridge ? window.trackVisualizationPresentationBridge.spectrum : [])
+                            beatFrames: window.analysisPresentationBridge ? window.analysisPresentationBridge.beats : []
+                            totalFrames: window.analysisPresentationBridge ? window.analysisPresentationBridge.observedFrames : 0
+                            playheadPosition: root.activePlayheadPosition
+                            emptyText: "Analyze track to generate waveform and FFT spectrum"
+                            onSeekRequested: function(pos) { root.seekToFraction(pos) }
+                        }
+
+                        // Clean Player Bar matching track-analysis.png (circular mint play button + seek track)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 14
+
+                            Button {
+                                objectName: "trackDetailPlayButton"
+                                implicitWidth: 36; implicitHeight: 36
+                                enabled: window.selectedAudioUrl.toString() !== "" && window.playbackBridge !== null
+                                readonly property bool isPlaying: window.playbackBridge !== null && window.playbackMatchesSelection && window.playbackBridge.state === "Playing"
+                                contentItem: Text {
+                                    text: parent.isPlaying ? "\u23f8" : "\u25b6"
+                                    color: window.activeAccentText
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 18
+                                    color: parent.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                                    opacity: parent.enabled ? 1.0 : 0.45
+                                }
+                                onClicked: {
+                                    if (!window.playbackBridge) return
+                                    if (window.playbackMatchesSelection && (window.playbackBridge.state === "Playing" || window.playbackBridge.state === "Paused")) {
+                                        window.togglePlaybackPause()
+                                    } else if (window.playbackBridge.state !== "Stopped") {
+                                        window.reopenSelectedPlayback()
+                                    } else {
+                                        window.playSelectedLibraryTrack()
+                                    }
+                                }
+                            }
+
+                            Label {
+                                text: {
+                                    const dur = window.analysisPresentationBridge ? window.analysisPresentationBridge.durationSeconds : 0
+                                    return root.formatClock(dur > 0 ? root.activePlayheadPosition * dur : 0)
+                                }
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                            }
+
+                            // Interactive seek track
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: 20
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 6
+                                    radius: 3
+                                    color: window.activeBorder
+                                    Rectangle {
+                                        height: parent.height
+                                        radius: 3
+                                        width: parent.width * root.activePlayheadPosition
+                                        color: window.activeAccent
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) { root.seekToFraction(mouse.x / Math.max(1, width)) }
+                                    onPositionChanged: function(mouse) { if (pressed) root.seekToFraction(mouse.x / Math.max(1, width)) }
+                                }
+                            }
+
+                            Label {
+                                text: window.analysisPresentationBridge && window.analysisPresentationBridge.durationSeconds > 0
+                                    ? root.formatClock(window.analysisPresentationBridge.durationSeconds)
+                                    : "\u2014"
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Label {
+                            text: "Estimates are tied to this file and cached locally. Uncertainty is reported alongside key and chord segments."
+                            color: window.activeMuted
+                            font.pixelSize: 12
+                            font.italic: true
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // VIEW B: LIBRARY BROWSE TABLE (matches images/screenshots/library.png)
+            // ================================================================
+            ColumnLayout {
+                visible: !window.trackDetailOpen
+                Layout.fillWidth: true
+                spacing: 18
+
+                // Header
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        spacing: 4
+                        Label {
+                            text: "BEATGLASS / LIBRARY"
+                            color: window.activeViolet
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.4
+                        }
+                        Label {
+                            text: "Library"
+                            color: window.activeFg
+                            font.pixelSize: window.compactWindow ? 24 : 28
+                            font.bold: true
+                            Accessible.name: "Library"
+                            Accessible.role: Accessible.Heading
+                            ToolTip.text: "Browse local audio files and folders"
+                        }
+                        Label {
+                            text: "Browse, analyze and play your local collection."
+                            color: window.activeMuted
+                            font.pixelSize: 13
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    RowLayout {
+                        spacing: 8
+                        Layout.alignment: Qt.AlignBottom
+                        Button {
+                            id: chooseFolder
+                            text: "Choose folder\u2026"
+                            objectName: "chooseFolder"
+                            implicitHeight: 36
+                            leftPadding: 14; rightPadding: 14
+                            activeFocusOnTab: true
+                            Accessible.name: "Choose audio folder"
+                            Accessible.role: Accessible.Button
+                            Accessible.description: "Choose a local folder to browse"
+                            ToolTip.text: "Choose a local folder to browse"
+                            contentItem: Text {
+                                text: parent.text; color: window.activeFg; font.pixelSize: 13
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: parent.hovered ? window.activeSelected : window.activeSurfaceRaised
+                                border.color: parent.activeFocus ? window.activeAccent : window.activeBorder
+                                border.width: parent.activeFocus ? 2 : 1
+                            }
+                            onClicked: window.openLibraryFolderChooser()
+                        }
+                        Button {
+                            id: addFolder
+                            objectName: "addFolder"
+                            text: "Add folder"
+                            implicitHeight: 36
+                            leftPadding: 16; rightPadding: 16
+                            activeFocusOnTab: true
+                            Accessible.name: "Add music folder"
+                            Accessible.description: "Choose a local music folder, validate it, and scan supported audio without changing your files."
+                            contentItem: Text {
+                                text: parent.text; color: window.activeAccentText; font.pixelSize: 13; font.bold: true
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: parent.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                            }
+                            onClicked: window.dialogs.addFolderPicker.open()
+                        }
+                    }
+                }
+
+                // 4-column Summary Strip matching library.png
+                Rectangle {
+                    Layout.fillWidth: true
+                    radius: 8
+                    color: window.activeSurface
+                    border.color: window.activeBorder
+                    border.width: 1
+                    implicitHeight: summaryGrid.implicitHeight + 32
+
+                    GridLayout {
+                        id: summaryGrid
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        columns: window.compactWindow ? 3 : 4
+                        columnSpacing: 18
+
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 4
+                            Label { text: root.audioRowCount.toString(); color: window.activeAccent; font.pixelSize: 26; font.bold: true }
+                            Label { text: "TRACKS IN FOLDER"; color: window.activeMuted; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0 }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 4
+                            Label { text: root.analyzedRowCount.toString(); color: window.activeCyan; font.pixelSize: 26; font.bold: true }
+                            Label { text: "ANALYZED"; color: window.activeMuted; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0 }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 4
+                            Label {
+                                text: window.analysisJobBridge ? window.analysisJobBridge.cachedTrackCount.toString() : "0"
+                                color: window.activePink; font.pixelSize: 26; font.bold: true
+                            }
+                            Label { text: "CACHED IN SQLITE"; color: window.activeMuted; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0 }
+                        }
+                        ColumnLayout {
+                            visible: !window.compactWindow
+                            Layout.fillWidth: true; spacing: 4
+                            Label {
+                                text: "Track key + Camelot enabled."
+                                color: window.activeFg; font.pixelSize: 12; font.weight: Font.Medium
+                            }
+                            Label {
+                                text: root.attentionRowCount > 0
+                                    ? (root.attentionRowCount + " file(s) changed since caching")
+                                    : "Click any track to inspect details or reopen from cache."
+                                color: window.activeMuted; font.pixelSize: 11; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                // Section bar: All tracks + Search + Sort + Analyze selected
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    ColumnLayout {
+                        spacing: 2
+                        Label { text: "All tracks"; color: window.activeFg; font.pixelSize: 18; font.bold: true }
+                        Label {
+                            id: folderPath
+                            objectName: "folderPath"
+                            activeFocusOnTab: true
+                            color: window.activeMuted
+                            font.pixelSize: 11
+                            text: window.browseFolder.toString() ? window.urlToLocalPath(window.browseFolder) : "No folder selected"
+                            elide: Text.ElideMiddle
+                            Accessible.name: "Current folder: " + text
+                            Accessible.role: Accessible.StaticText
+                            ToolTip.text: "Current folder path"
+                        }
+                    }
+
+                    Item { width: 16; height: 1 }
+
+                    TextField {
+                        id: search
+                        objectName: "search"
+                        implicitWidth: window.compactWindow ? 180 : 230
+                        implicitHeight: 34
+                        placeholderText: "Search tracks, artists, paths"
+                        Accessible.name: "Filter file names"
+                        Accessible.role: Accessible.EditableText
+                        Accessible.description: "Filter the current folder by audio or folder name"
+                        ToolTip.text: "Filter the current folder by audio or folder name"
+                        onTextChanged: { window.refreshCatalog(); browser.currentIndex = -1 }
+                        onAccepted: { navigation.currentIndex = 0; browser.forceActiveFocus() }
+                        Keys.onEscapePressed: function(event) { window.clearLibraryFilter(browser); event.accepted = true }
+                    }
+
+                    ComboBox {
+                        objectName: "librarySortFieldSelector"
+                        implicitHeight: 34
+                        model: ["Sort: Name", "Sort: BPM", "Sort: Key (Camelot)", "Sort: Duration", "Sort: Status"]
+                        currentIndex: {
+                            if (window.librarySortField === "bpm") return 1
+                            if (window.librarySortField === "key") return 2
+                            if (window.librarySortField === "duration") return 3
+                            if (window.librarySortField === "status") return 4
+                            return 0
+                        }
+                        onActivated: {
+                            const fields = ["name", "bpm", "key", "duration", "status"]
+                            window.librarySortField = fields[currentIndex]
+                        }
+                    }
+
+                    Button {
+                        id: sortOrder
+                        objectName: "sortOrder"
+                        implicitHeight: 34
+                        text: (window.librarySortField.toUpperCase()) + (window.sortDescending ? " \u2193" : " \u2191")
+                        activeFocusOnTab: true
+                        Accessible.name: "Reverse sort order"
+                        Accessible.role: Accessible.Button
+                        Accessible.description: "Current order: " + (window.sortDescending ? "descending" : "ascending") + ". Activate to reverse sort order."
+                        ToolTip.text: "Reverse sort order"
+                        onClicked: window.toggleLibrarySort(sortOrder)
+                    }
+
+                    Button {
+                        id: parentFolder
+                        text: "Up"
+                        objectName: "parentFolder"
+                        implicitHeight: 34
+                        activeFocusOnTab: true
+                        enabled: window.browseFolder.toString() !== "" && root.files.parentFolder.toString() !== ""
+                        onClicked: window.navigateLibraryParentFolder()
+                        Accessible.name: "Go to parent folder"
+                        Accessible.role: Accessible.Button
+                    }
+
+                    Button {
+                        id: refreshFolder
+                        text: "Refresh"
+                        objectName: "refreshFolder"
+                        implicitHeight: 34
+                        activeFocusOnTab: true
+                        enabled: window.browseFolder.toString() !== ""
+                        Accessible.name: "Refresh folder contents"
+                        Accessible.role: Accessible.Button
+                        onClicked: {
+                            root.files.refresh()
+                            window.refreshCatalog()
+                            window.trackCacheVersion += 1
+                            window.resetLibraryBrowserSelection("Folder contents refreshed; entry selection cleared.")
+                        }
+                    }
+
+                    Button {
+                        id: analyzeSelectedAudio
+                        objectName: "analyzeSelectedAudio"
+                        implicitHeight: 34
+                        text: window.selectedName !== "" ? "Analyze / Open" : "Analyze selected"
+                        activeFocusOnTab: true
+                        enabled: window.selectedAudioUrl.toString() !== "" && window.analysisJobBridge !== null
+                        Accessible.name: "Analyze selected audio file"
+                        Accessible.role: Accessible.Button
+                        onClicked: {
+                            const p = window.urlToLocalPath(window.selectedAudioUrl)
+                            if (window.analysisJobBridge.submitSelectedFile(p)) {
+                                window.trackDetailOpen = true
+                            }
+                        }
+                    }
+                }
+
+                // Mockup-faithful Sortable Track Table (matches library.png)
+                Rectangle {
+                    objectName: "libraryTrackTable"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(260, Math.min(420, 42 + root.enrichedSortedRows.length * 60))
+                    radius: 8
+                    color: window.activeSurface
+                    border.color: window.activeBorder
+                    border.width: 1
+                    clip: true
+                    visible: !window.recursiveCatalogActive
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        // Clickable sortable table header
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 38
+                            color: window.activeSurfaceRaised
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 10
+
+                                MouseArea {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectSortField("name")
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "TRACK / FILE" + (window.librarySortField === "name" ? (window.sortDescending ? " \u2193" : " \u2191") : "")
+                                        color: window.librarySortField === "name" ? window.activeAccent : window.activeMuted
+                                        font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0
+                                    }
+                                }
+                                MouseArea {
+                                    visible: !window.compactWindow
+                                    Layout.preferredWidth: 74; Layout.fillHeight: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectSortField("duration")
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "DURATION" + (window.librarySortField === "duration" ? (window.sortDescending ? " \u2193" : " \u2191") : "")
+                                        color: window.librarySortField === "duration" ? window.activeAccent : window.activeMuted
+                                        font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0
+                                    }
+                                }
+                                MouseArea {
+                                    Layout.preferredWidth: 68; Layout.fillHeight: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectSortField("bpm")
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "BPM" + (window.librarySortField === "bpm" ? (window.sortDescending ? " \u2193" : " \u2191") : "")
+                                        color: window.librarySortField === "bpm" ? window.activeAccent : window.activeMuted
+                                        font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0
+                                    }
+                                }
+                                MouseArea {
+                                    Layout.preferredWidth: 108; Layout.fillHeight: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectSortField("key")
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "TRACK KEY" + (window.librarySortField === "key" ? (window.sortDescending ? " \u2193" : " \u2191") : "")
+                                        color: window.librarySortField === "key" ? window.activeAccent : window.activeMuted
+                                        font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0
+                                    }
+                                }
+                                MouseArea {
+                                    Layout.preferredWidth: 112; Layout.fillHeight: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectSortField("status")
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "STATUS" + (window.librarySortField === "status" ? (window.sortDescending ? " \u2193" : " \u2191") : "")
+                                        color: window.librarySortField === "status" ? window.activeAccent : window.activeMuted
+                                        font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.0
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                height: 1; color: window.activeBorder
+                            }
+                        }
+
+                        // Rows
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            ListView {
+                                id: enrichedTrackList
+                                objectName: "enrichedTrackList"
+                                anchors.fill: parent
+                                clip: true
+                                model: root.enrichedSortedRows
+                                ScrollBar.vertical: ScrollBar {}
+                                delegate: Rectangle {
+                                    id: rowDelegate
+                                    required property int index
+                                    required property var modelData
+                                    readonly property bool isSelected: window.selectedName === modelData.name && window.urlToLocalPath(window.selectedAudioUrl) === modelData.path
+                                    width: enrichedTrackList.width
+                                    height: 58
+                                    color: isSelected ? window.activeSelected : (rowMouse.containsMouse ? window.activeSurfaceRaised : "transparent")
+
+                                    // Left mint bar on selected row
+                                    Rectangle {
+                                        visible: rowDelegate.isSelected
+                                        anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
+                                        width: 3; color: window.activeAccent
+                                    }
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                        height: 1; color: window.activeBorder; opacity: 0.65
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 18
+                                        anchors.rightMargin: 18
+                                        spacing: 10
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+                                            Label {
+                                                text: modelData.title
+                                                color: window.activeFg
+                                                font.pixelSize: 14
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                text: modelData.folder ? "Folder" : ((modelData.format !== "" ? (modelData.format + " \u00b7 ") : "") + modelData.name)
+                                                color: window.activeMuted
+                                                font.pixelSize: 11
+                                                elide: Text.ElideMiddle
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+
+                                        Label {
+                                            visible: !window.compactWindow
+                                            Layout.preferredWidth: 74
+                                            text: modelData.folder ? "\u2014" : root.formatClock(modelData.duration)
+                                            color: window.activeMuted
+                                            font.pixelSize: 13
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 68
+                                            text: modelData.bpm > 0 ? Math.round(modelData.bpm).toString() : "\u2014"
+                                            color: modelData.bpm > 0 ? window.activeAccent : window.activeMuted
+                                            font.pixelSize: 13
+                                            font.bold: modelData.bpm > 0
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 108
+                                            text: modelData.camelot !== ""
+                                                ? (modelData.shortKey + " \u00b7 " + modelData.camelot)
+                                                : (modelData.keyLabel !== "" ? modelData.keyLabel : "\u2014")
+                                            color: modelData.camelot !== "" ? window.activeCyan : window.activeMuted
+                                            font.pixelSize: 13
+                                            font.bold: modelData.camelot !== ""
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Item {
+                                            Layout.preferredWidth: 112
+                                            Layout.fillHeight: true
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                radius: 4
+                                                color: "transparent"
+                                                border.width: 1
+                                                border.color: modelData.statusKind === "good" ? window.activeAccent
+                                                            : (modelData.statusKind === "info" ? window.activeCyan
+                                                            : (modelData.statusKind === "warn" ? window.activeGold : window.activeBorder))
+                                                implicitWidth: rowTag.implicitWidth + 14
+                                                implicitHeight: 24
+                                                Label {
+                                                    id: rowTag
+                                                    anchors.centerIn: parent
+                                                    text: modelData.statusText
+                                                    color: parent.border.color
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: rowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.openTrackRow(modelData, false)
+                                        onDoubleClicked: root.openTrackRow(modelData, true)
+                                    }
+                                }
+                            }
+
+                            // Empty state matching library.png
+                            Column {
+                                anchors.centerIn: parent
+                                objectName: "browserEmptyState"
+                                visible: !window.browseFolder.toString() || root.enrichedSortedRows.length === 0
+                                spacing: 10
+                                Label {
+                                    objectName: "browserEmptyMessage"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: window.activeMuted
+                                    text: window.browserEmptyMessage()
+                                }
+                                Button {
+                                    id: chooseFolderEmptyButton
+                                    objectName: "chooseFolderEmpty"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    implicitHeight: 36
+                                    leftPadding: 18; rightPadding: 18
+                                    text: "Choose folder\u2026"
+                                    contentItem: Text {
+                                        text: chooseFolderEmptyButton.text
+                                        color: window.activeAccentText; font.pixelSize: 13; font.bold: true
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: chooseFolderEmptyButton.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                                    }
+                                    onClicked: { navigation.currentIndex = 0; window.dialogs.folderPicker.open(); chooseFolderEmptyButton.forceActiveFocus() }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Selected track quick-open bar when a track is highlighted in Library table
+                Rectangle {
+                    visible: window.selectedName !== "" && !window.trackDetailOpen
+                    Layout.fillWidth: true
+                    implicitHeight: 54
+                    radius: 8
+                    color: window.activeSelected
+                    border.color: window.activeAccent
+                    border.width: 1
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16; anchors.rightMargin: 14
+                        spacing: 12
+                        Label {
+                            text: "\u266b  " + window.selectedName
+                            color: window.activeFg; font.pixelSize: 13; font.bold: true
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        Label {
+                            visible: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult
+                            text: window.analysisPresentationBridge
+                                ? (window.analysisPresentationBridge.bpm + " BPM \u00b7 " + window.analysisPresentationBridge.key + (window.analysisPresentationBridge.camelot ? " (" + window.analysisPresentationBridge.camelot + ")" : ""))
+                                : ""
+                            color: window.activeCyan; font.pixelSize: 12; font.bold: true
+                        }
+                        Button {
+                            objectName: "openTrackDetailsButton"
+                            text: "Open track details \u2192"
+                            implicitHeight: 32
+                            leftPadding: 14; rightPadding: 14
+                            contentItem: Text {
+                                text: parent.text; color: window.activeAccentText; font.pixelSize: 12; font.bold: true
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: parent.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                            }
+                            onClicked: {
+                                const p = window.urlToLocalPath(window.selectedAudioUrl)
+                                if (window.analysisJobBridge && !window.analysisJobBridge.loadCachedTrack(p)) {
+                                    window.analysisJobBridge.submitSelectedFile(p)
+                                }
+                                window.trackDetailOpen = true
+                            }
+                        }
+                    }
+                }
+
+                // Footer note matching library.png
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        id: catalogResultCount
+                        objectName: "catalogResultCount"
+                        activeFocusOnTab: true
+                        color: window.activeMuted; font.pixelSize: 12
+                        text: root.enrichedSortedRows.length + " item(s) shown"
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        color: window.activeMuted; font.pixelSize: 12
+                        text: "Source files are never modified by analysis."
+                    }
+                }
+            }
+
+            // ================================================================
+            // COLLAPSIBLE DIAGNOSTICS, RECOVERY & ADVANCED PLAYBACK PANEL
+            // ================================================================
+            DiagnosticsExpander {
+                objectName: "libraryDiagnosticsExpander"
+                window: root.window
+                title: "Diagnostics, cache & recovery"
+                subtitle: "Folder browser internals, batch queue, SQLite recovery, raw playback controls, and shortcuts"
+                expanded: false
+
+                Label {
+                    id: librarySelectionStatus
+                    objectName: "librarySelectionStatus"
+                    activeFocusOnTab: true
+                    color: window.activeFg; font.pixelSize: 12
+                    text: window.selectedAudioUrl.toString() === "" ? "No Library source selected." : "Selected source: " + window.selectedName
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap
+                }
+                Label {
+                    id: libraryShortcutHelp
+                    objectName: "libraryShortcutHelp"
+                    activeFocusOnTab: true
+                    color: window.activeMuted; font.pixelSize: 11
+                    text: "Shortcuts: Ctrl+F filter \u00b7 Ctrl+Alt+S reverse sort \u00b7 Ctrl+Alt+A analyze \u00b7 Ctrl+Alt+P play \u00b7 Ctrl+R refresh"
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap
+                }
+                Flow {
+                    Layout.fillWidth: true; spacing: 8
+                    Button {
+                        id: addFolderRecursively
+                        text: "Add folder recursively"
+                        objectName: "addFolderRecursively"
+                        enabled: window.libraryCatalogBridge !== null && window.browseFolder.toString() !== ""
+                        onClicked: {
+                            navigation.currentIndex = 0
+                            window.clearSelectedAudio()
+                            window.recursiveCatalogRows = window.configuredLibraryFolders().length > 0
+                                ? window.scanConfiguredLibraryFolders()
+                                : window.libraryCatalogBridge.browseRecursive(window.browseFolder, search.text)
+                            window.recursiveCatalogActive = true
+                            window.catalogDiagnostic = window.libraryCatalogBridge.lastDiagnostic
+                        }
+                    }
+                    Button {
+                        id: clearSavedFolder
+                        objectName: "clearSavedFolder"
+                        text: "Forget folder"
+                        enabled: typeof libraryPreferences !== "undefined" && libraryPreferences.folder !== ""
+                        onClicked: { libraryPreferences.clearFolder(); window.clearSelectedAudio(); window.browseFolder = "" }
+                    }
+                    Button {
+                        id: clearSelectedAudio
+                        objectName: "clearSelectedAudio"
+                        text: "Clear selection"
+                        enabled: window.selectedName !== ""
+                        onClicked: window.clearSelectedAudio()
+                    }
+                    Button {
+                        id: returnToFolderBrowser
+                        objectName: "returnToFolderBrowser"
+                        visible: window.recursiveCatalogActive
+                        text: "Return to folder browser"
+                        onClicked: window.returnFromRecursiveResults()
+                    }
+                    Button {
+                        id: analyzeRecursiveResults
+                        objectName: "analyzeRecursiveResults"
+                        visible: window.recursiveCatalogActive
+                        text: "Analyze batch"
+                        enabled: window.analysisJobBridge !== null && window.recursiveAudioResultCount > 0
+                        onClicked: {
+                            const paths = []
+                            for (let i = 0; i < window.recursiveCatalogRows.length && paths.length < 8; ++i)
+                                if (window.recursiveCatalogRows[i].audio) paths.push(window.recursiveCatalogRows[i].path)
+                            window.analysisJobBridge.submitSelectedFiles(paths)
+                        }
+                    }
+                }
+
+                // Legacy FolderListModel ListView kept instantiated for keyboard/test compatibility
                 ListView {
                     id: browser
                     objectName: "browser"
-                    anchors.fill: parent
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 96
                     clip: true
                     model: window.browseFolder.toString() === "" ? null : root.files
                     currentIndex: -1
                     keyNavigationEnabled: true
-                    activeFocusOnTab: true
-                    Accessible.name: "Folder contents"
-                    Accessible.role: Accessible.List
-                    Accessible.description: "Use Up and Down to select an entry, then Enter or Space to open a folder or select an audio file."
-                    ToolTip.text: "Folder contents; use arrow keys to navigate"
-                    Keys.onReturnPressed: function(event) { if (currentIndex >= 0) window.activateEntry(currentIndex); else window.announceVisualizationRecovery("Choose a Library entry before activating."); event.accepted = true }
-                    Keys.onEnterPressed: function(event) { if (currentIndex >= 0) window.activateEntry(currentIndex); else window.announceVisualizationRecovery("Choose a Library entry before activating."); event.accepted = true }
-                    Keys.onSpacePressed: function(event) { if (currentIndex >= 0) window.activateEntry(currentIndex); else window.announceVisualizationRecovery("Choose a Library entry before activating."); event.accepted = true }
-                    Keys.onPressed: function(event) {
-                        if (event.key === Qt.Key_Backspace && root.files.parentFolder.toString() !== "") {
-                            window.clearSelectedAudio()
-                            window.browseFolder = root.files.parentFolder
-                            search.text = ""
-                            window.recursiveCatalogActive = false
-                            window.recursiveCatalogRows = []
-                            window.announceVisualizationRecovery("Moved to the parent Library folder; choose an audio source to inspect.")
-                            browser.currentIndex = -1
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Backspace) {
-                            window.announceVisualizationRecovery("Already at the top Library folder; parent navigation is unavailable.")
-                            event.accepted = true
-                        }
-                    }
-                    Keys.onEscapePressed: function(event) { window.clearLibrarySelectionAndFilter(search); event.accepted = true }
-                    ScrollBar.vertical: ScrollBar {}
                     delegate: ItemDelegate {
                         required property int index
                         required property string fileName
                         required property bool fileIsDir
                         width: ListView.view.width
-                        highlighted: ListView.isCurrentItem
-                        activeFocusOnTab: true
-                        Accessible.name: fileName + (fileIsDir ? ", folder" : ", audio file")
-                        Accessible.role: Accessible.ListItem
-                        Accessible.description: fileIsDir ? "Open this folder" : "Select this audio file for metadata, analysis and playback"
-                        ToolTip.text: fileIsDir ? "Open folder " + fileName : "Select audio file " + fileName
-                        onClicked: { browser.currentIndex = index; window.activateEntry(index); event.accepted = true }
-                        onDoubleClicked: { browser.currentIndex = index; window.activateEntry(index); if (!fileIsDir) playbackCard.playSelectedTrack.click() }
-                        contentItem: RowLayout {
-                            Label { text: fileName; elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.ignored: true }
-                            Label { text: fileIsDir ? "Folder" : "Audio file"; color: window.activeMuted; Layout.preferredWidth: 100; Accessible.ignored: true }
-                        }
-                    }
-                    Column {
-                        anchors.centerIn: parent
-                        objectName: "browserEmptyState"
-                        visible: !window.browseFolder.toString() || (root.files.status === FolderListModel.Ready && root.files.count === 0)
-                        spacing: 10
-                        Accessible.name: "Library browser empty state"
-                        Accessible.role: Accessible.Grouping
-                        Accessible.description: "No folder entries are available; choose a folder to recover browsing."
-                        ToolTip.text: "Library browser empty or unavailable state"
-                        Label {
-                            objectName: "browserEmptyMessage"
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            color: window.activeMuted
-                            text: window.browserEmptyMessage()
-                            Accessible.name: "Library browser empty state: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: text + " Use Choose folder to recover from an empty or unreadable location."
-                            ToolTip.text: "Library browser recovery state"
-                        }
-                        Button {
-                            id: chooseFolderEmptyButton
-                            objectName: "chooseFolderEmpty"
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            implicitHeight: 34
-                            leftPadding: 18
-                            rightPadding: 18
-                            text: "Choose folder…"
-                            Accessible.name: "Choose a folder"
-                            Accessible.role: Accessible.Button
-                            Accessible.description: "Choose a local folder to populate the Library. Current state: " + window.browserEmptyMessage()
-                            ToolTip.text: "Choose a local folder to recover the library"
-                            contentItem: Text {
-                                text: chooseFolderEmptyButton.text
-                                color: window.activeAccentText
-                                font.pixelSize: 13
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            background: Rectangle {
-                                radius: 7
-                                color: chooseFolderEmptyButton.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
-                                border.width: chooseFolderEmptyButton.activeFocus ? 2 : 0
-                                border.color: window.activeFg
-                            }
-                            onClicked: { navigation.currentIndex = 0; window.announceVisualizationRecovery("Choose a Library folder dialog opened from the empty state."); window.dialogs.folderPicker.open(); chooseFolderEmptyButton.forceActiveFocus() }
-                        }
+                        text: fileName + (fileIsDir ? " (folder)" : "")
+                        onClicked: { browser.currentIndex = index; window.activateEntry(index) }
                     }
                 }
-            }
-            PlaybackControlsCard {
-                id: playbackCard
-                window: root.window
-            }
-            RowLayout {
-                visible: window.recursiveCatalogActive
-                Layout.fillWidth: true
-                spacing: 8
-                Button {
-                    id: returnToFolderBrowser
-                    objectName: "returnToFolderBrowser"
-                    visible: window.recursiveCatalogActive
-                    text: "Return to folder browser"
-                    activeFocusOnTab: true
-                    Accessible.name: "Return to folder browser"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Close recursive results and return to the current folder browser."
-                    ToolTip.text: "Return to the current folder browser"
-                    onClicked: window.returnFromRecursiveResults()
-                }
-                Button {
-                    id: analyzeRecursiveResults
-                    objectName: "analyzeRecursiveResults"
-                    visible: window.recursiveCatalogActive
-                    text: "Analyze first files (up to 2 of " + window.recursiveAudioResultCount + ")"
-                    enabled: window.analysisJobBridge !== null && window.analysisJobBridge.submitSelectedFiles !== undefined && window.recursiveAudioResultCount > 0 && window.analysisJobBridge.status !== "Queued" && window.analysisJobBridge.status !== "Running"
-                    Accessible.name: "Analyze recursive audio results"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: enabled ? "Fingerprint and queue up to two of the first available recursive audio results; the bounded queue reports accepted and rejected items." : "An analysis batch is already active; wait for completion or cancel before submitting another batch."
-                    ToolTip.text: "Queue the first recursive audio results for offline analysis"
-                    onClicked: {
-                        window.navigation.currentIndex = 0
-                        window.clearSelectedAudio()
-                        const paths = []
-                        for (let i = 0; i < window.recursiveCatalogRows.length && paths.length < 2; ++i) {
-                            const row = window.recursiveCatalogRows[i]
-                            if (row.audio) paths.push(row.path)
-                        }
-                        const accepted = window.analysisJobBridge.submitSelectedFiles(paths)
-                        if (accepted > 0)
-                            window.clearVisualizationForCaptureState("Recursive analysis queued; previous visualization evidence is stale until fresh accepted analysis.")
-                        window.announceVisualizationRecovery(accepted + " recursive audio files accepted for analysis; " + window.analysisJobBridge.batchRejectedCount + " rejected; queue capacity " + window.analysisJobBridge.batchCapacity + "; status " + window.analysisJobBridge.status + ".")
-                        analysisBatchStatus.forceActiveFocus()
-                        recursiveResultsView.forceActiveFocus()
-                    }
-                }
-            }
-            Frame {
-                objectName: "recursiveResultsFrame"
-                visible: window.recursiveCatalogActive
-                Layout.fillWidth: true
-                Layout.preferredHeight: 220
-                Accessible.name: "Recursive library results"
-                Accessible.role: Accessible.Grouping
-                Accessible.description: "Supported audio files found below the selected folder. Select an audio file to inspect its metadata and queue analysis."
+
                 ListView {
                     id: recursiveResultsView
-                    anchors.fill: parent
+                    visible: window.recursiveCatalogActive
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 120
                     clip: true
                     model: window.recursiveCatalogRows
-                    activeFocusOnTab: true
-                    keyNavigationEnabled: true
-                    Keys.onEscapePressed: function(event) { window.returnFromRecursiveResults(); event.accepted = true }
-                    Keys.onReturnPressed: function(event) { if (currentIndex >= 0) currentItem.click(); else window.announceVisualizationRecovery("Choose a recursive Library result before activating."); event.accepted = true }
-                    Keys.onEnterPressed: function(event) { if (currentIndex >= 0) currentItem.click(); else window.announceVisualizationRecovery("Choose a recursive Library result before activating."); event.accepted = true }
-                    Keys.onSpacePressed: function(event) { if (currentIndex >= 0) currentItem.click(); else window.announceVisualizationRecovery("Choose a recursive Library result before activating."); event.accepted = true }
-                    Accessible.name: "Recursive audio results"
-                    Accessible.role: Accessible.List
                     delegate: ItemDelegate {
                         required property int index
                         required property string name
@@ -506,1063 +1646,85 @@ Item {
                         required property bool folder
                         width: ListView.view.width
                         enabled: !folder
-                        activeFocusOnTab: true
-                        Accessible.name: name + (folder ? ", folder" : ", audio file")
-                        ToolTip.text: path
-                        Accessible.role: Accessible.ListItem
-                        Accessible.description: folder ? "Folder discovered recursively" : "Select this audio file for metadata and analysis"
-                        text: name + (folder ? "  (folder)" : "")
+                        text: name
                         onClicked: {
-                            recursiveResultsView.currentIndex = index
-                                navigation.currentIndex = 0
-                            window.clearVisualizationForCaptureState("Selection cleared because the audio source changed; the overlay awaits fresh accepted evidence.")
                             window.selectedName = name
-                            window.selectedAudioUrl = Qt.resolvedUrl(path)
+                            window.selectedAudioUrl = window.localFolderUrl(path)
                             if (window.metadataBridge) window.metadataBridge.inspect(window.selectedAudioUrl)
-                            window.announceVisualizationRecovery("Selected recursive audio source " + name + "; prior analysis presentation is stale until this source is analyzed.")
-                            analyzeSelectedAudio.forceActiveFocus()
                         }
-                        onDoubleClicked: { if (!folder) { click(); playbackCard.playSelectedTrack.click() } }
                     }
+                }
+
+                PlaybackControlsCard {
+                    id: playbackCard
+                    window: root.window
+                }
+
+                // Metadata, uncertainty, provenance, and recovery controls
+                Label { id: metadataStatusLabel; objectName: "metadataStatus"; text: window.metadataStatus; color: window.activeMuted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                Button { id: retryMetadata; objectName: "retryMetadata"; text: "Retry metadata"; visible: window.selectedAudioUrl.toString() !== "" && window.metadataStatus.indexOf("Error:") === 0; onClicked: window.metadataBridge.inspect(window.selectedAudioUrl) }
+                Label { id: metadataErrorGuidance; objectName: "metadataErrorGuidance"; text: "Metadata could not be read."; visible: window.metadataStatus.indexOf("Error:") === 0; color: window.v2Tokens.danger; font.pixelSize: 12 }
+                Label {
+                    id: analysisUncertainty
+                    objectName: "analysisUncertainty"
+                    color: window.activeMuted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                    text: window.analysisPresentationBridge && window.analysisPresentationBridge.hasResult
+                        ? ("Track key: " + window.analysisPresentationBridge.key + (window.analysisPresentationBridge.camelot ? " (" + window.analysisPresentationBridge.camelot + ")" : "") + " \u00b7 uncertainty: " + window.analysisPresentationBridge.harmonyUncertainty)
+                        : "Track key: Unknown until analyzed."
+                }
+                Label { id: analysisFreshness; objectName: "analysisFreshness"; color: window.activeMuted; font.pixelSize: 12; text: window.analysisJobBridge ? ("Analysis status: " + window.analysisJobBridge.status) : "Analysis idle" }
+                Label { id: analysisProvenance; objectName: "analysisProvenance"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? ("Engine: " + window.analysisJobBridge.engineVersion + " \u00b7 Config: " + window.analysisJobBridge.configurationId) : "" }
+                Label { id: analysisProgress; objectName: "analysisProgress"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? ("Frames: " + window.analysisJobBridge.frames) : "" }
+                Label { id: analysisCacheStatus; objectName: "analysisCacheStatus"; color: window.activeMuted; font.pixelSize: 11; text: typeof storageRecovery !== "undefined" ? (storageRecovery.cacheHit ? "Cached analysis ready" : "No cached analysis") : "" }
+                Label { id: analysisWorkerResult; objectName: "analysisWorkerResult"; visible: text !== ""; color: window.activeMuted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true; text: window.analysisJobBridge ? window.analysisJobBridge.result : "" }
+                Label { id: analysisSourcePath; objectName: "analysisSourcePath"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? window.analysisJobBridge.sourcePath : ""; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                Label { id: analysisFailureReason; objectName: "analysisFailureReason"; color: window.v2Tokens.danger; font.pixelSize: 11; visible: text !== ""; text: window.analysisJobBridge ? window.analysisJobBridge.failureReason : "" }
+                Label { id: analysisRecoveryStatus; objectName: "analysisRecoveryStatus"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? window.analysisJobBridge.recoveryStatus : "" }
+                Label { id: analysisQueueOutcome; objectName: "analysisQueueOutcome"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? (window.analysisJobBridge.status + (window.analysisJobBridge.canRetry ? " · retry available" : "")) : "" }
+                Label { id: analysisBatchStatus; objectName: "analysisBatchStatus"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? ("Batch accepted: " + window.analysisJobBridge.batchAcceptedCount + " \u00b7 completed: " + window.analysisJobBridge.batchCompletedCount) : "" }
+                Label { id: analysisQueueProgress; objectName: "analysisQueueProgress"; color: window.activeMuted; font.pixelSize: 11; text: window.analysisJobBridge ? ("Queue: " + window.analysisJobBridge.status + " (" + window.analysisJobBridge.frames + " frames)") : "" }
+                ProgressBar { id: analysisBatchProgressBar; objectName: "analysisBatchProgressBar"; visible: window.analysisJobBridge && window.analysisJobBridge.batchAcceptedCount > 0; Layout.fillWidth: true; from: 0; to: 1; value: 0 }
+                Label { id: analysisBatchLastResult; objectName: "analysisBatchLastResult"; visible: false; text: window.analysisJobBridge ? window.analysisJobBridge.batchLastResult : "" }
+                Label { id: analysisBatchPublicationSummary; objectName: "analysisBatchPublicationSummary"; visible: false; text: "" }
+                Label { id: analysisBatchLastSource; objectName: "analysisBatchLastSource"; visible: false; text: window.analysisJobBridge ? window.analysisJobBridge.batchLastSource : "" }
+                Button { id: selectLatestPublishedSource; objectName: "selectLatestPublishedSource"; visible: false; text: "Select latest" }
+                Label { id: analysisRecoveryNextAction; objectName: "analysisRecoveryNextAction"; visible: false; text: "" }
+                Label { id: analysisAdmissionStatus; objectName: "analysisAdmissionStatus"; visible: typeof storageRecovery !== "undefined"; color: window.activeMuted; font.pixelSize: 11; text: typeof storageRecovery !== "undefined" ? ("Storage admission: " + storageRecovery.analysisStatus) : "" }
+                Label { id: analysisCompletionResult; objectName: "analysisCompletionResult"; visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisResult !== ""; color: window.activeMuted; font.pixelSize: 11; text: typeof storageRecovery !== "undefined" ? storageRecovery.analysisResult : "" }
+                Label { id: analysisRetryOutcome; objectName: "analysisRetryOutcome"; visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisError !== ""; color: window.v2Tokens.danger; font.pixelSize: 11; text: typeof storageRecovery !== "undefined" ? storageRecovery.analysisError : "" }
+                Label { id: analysisRecoveryGuidance; objectName: "analysisRecoveryGuidance"; visible: typeof storageRecovery !== "undefined" && !storageRecovery.analysisRetryable && storageRecovery.analysisError !== ""; color: window.activeMuted; font.pixelSize: 11; text: "Analysis recovery unavailable: check storage configuration." }
+
+                Flow {
+                    id: analysisLifecycleControls
+                    objectName: "analysisLifecycleControls"
+                    Layout.fillWidth: true; spacing: 8
+                    Button { id: retryAnalysis; objectName: "retryAnalysis"; text: "Retry analysis"; enabled: window.analysisJobBridge && window.analysisJobBridge.canRetry; onClicked: window.analysisJobBridge.retry() }
+                    Button { id: cancelAnalysisBatch; objectName: "cancelAnalysisBatch"; text: "Cancel batch"; enabled: window.analysisJobBridge && window.analysisJobBridge.batchQueuedCount > 0; onClicked: window.analysisJobBridge.cancelBatch() }
+                    Button { id: retryAnalysisBatch; objectName: "retryAnalysisBatch"; text: "Retry batch"; enabled: window.analysisJobBridge && (window.analysisJobBridge.batchFailedCount > 0 || window.analysisJobBridge.batchCancelledCount > 0); onClicked: window.analysisJobBridge.retryBatch() }
+                    Button { id: cancelAdmittedAnalysis; objectName: "cancelAdmittedAnalysis"; text: "Cancel admitted"; visible: typeof storageRecovery !== "undefined"; onClicked: storageRecovery.cancelAnalysis() }
+                    Button { id: retryAdmittedAnalysis; objectName: "retryAdmittedAnalysis"; text: "Retry admitted"; visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisRetryable; onClicked: storageRecovery.retryAnalysis() }
+                    Button { id: reopenStorage; objectName: "reopenStorage"; text: "Reopen storage"; visible: typeof storageRecovery !== "undefined"; onClicked: storageRecovery.open() }
+                }
+
+                // Storage cache inspection controls
+                RowLayout {
+                    id: analysisCacheLookupControls
+                    objectName: "analysisCacheLookupControls"
+                    visible: typeof storageRecovery !== "undefined" && storageRecovery.findCached !== undefined
+                    Layout.fillWidth: true; spacing: 6
+                    TextField { id: cacheContent; objectName: "analysisCacheContent"; placeholderText: "content identity"; Layout.fillWidth: true }
+                    TextField { id: cacheEngine; objectName: "analysisCacheEngine"; placeholderText: "engine"; Layout.fillWidth: true }
+                    TextField { id: cacheConfig; objectName: "analysisCacheConfig"; placeholderText: "config"; Layout.fillWidth: true }
+                    ComboBox { id: cacheMode; readonly property string text: currentText; objectName: "analysisCacheMode"; model: ["offline", "live"]; Layout.preferredWidth: 100 }
+                    Button { id: lookupAnalysisCache; objectName: "lookupAnalysisCache"; text: "Lookup"; onClicked: storageRecovery.findCached(cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text) }
+                    Label { id: analysisCacheResult; objectName: "analysisCacheResult"; color: window.activeMuted; font.pixelSize: 11; text: typeof storageRecovery !== "undefined" ? storageRecovery.cachedResult : "" }
+                    ComboBox { id: persistedRecoveryRuns; objectName: "persistedRecoveryRuns"; model: typeof storageRecovery !== "undefined" ? storageRecovery.retryableRunIds : [] }
+                    Button { id: retryPersistedRecovery; objectName: "retryPersistedRecovery"; text: "Retry run"; enabled: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""; onClicked: storageRecovery.retrySelectedRun() }
+                    Button { id: discardPersistedRecoveryButton; objectName: "discardPersistedRecovery"; text: "Discard run"; enabled: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""; onClicked: storageRecovery.discardSelectedRun() }
                 }
             }
-            Frame {
-                objectName: "selectedAudioPanel"
-                Layout.fillWidth: true
-                padding: 14
-                background: Rectangle {
-                    color: window.activeSurface
-                    border.color: window.activeBorder
-                    border.width: 1
-                    radius: window.v2Tokens.radiusLg
-                }
-                Accessible.name: "Selected audio panel"
-                Accessible.role: Accessible.Grouping
-                Accessible.description: "Read-only details and recovery actions for the selected audio source."
-                ToolTip.text: "Selected audio source details"
-                ColumnLayout {
-                    anchors.fill: parent
-                    objectName: "selectedAudioDetails"
-                    Accessible.name: "Selected audio details"
-                    Accessible.role: Accessible.Grouping
-                    Accessible.description: "Selected audio source, metadata, analysis, and recovery details."
-                    ToolTip.text: "Selected audio details and recovery state"
-                    Label {
-                        objectName: "selectedAudioName"
-                        text: window.selectedName || "No file selected"
-                        font.bold: true
-                        elide: Text.ElideMiddle
-                        Layout.fillWidth: true
-                        Accessible.name: "Selected audio file: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: window.metadataStatus.indexOf("Error:") === 0 ? text + ". Retry metadata to attempt decoding again." : text
-                        ToolTip.text: "Currently selected audio file"
-                    }
-                    Label {
-                        objectName: "selectedAudioSource"
-                        text: window.selectedAudioUrl.toString() !== "" ? "Source: " + window.selectedAudioUrl : "Source unavailable"
-                        elide: Text.ElideMiddle
-                        Layout.fillWidth: true
-                        Accessible.name: "Selected audio source: " + text
-                        ToolTip.text: "Selected source path"
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text + ". This path is read-only; Beatglass never writes tags or source audio here."
-                    }
-                    Label {
-                        objectName: "selectedAudioDuration"
-                        text: window.selectedAudioUrl.toString() === "" ? "Duration unavailable" : (window.metadataStatus.indexOf(" | ") >= 0 ? "Metadata: " + window.metadataStatus : "Duration: unknown until decoded metadata is available")
-                        Accessible.name: "Selected audio duration: " + text
-                        ToolTip.text: "Selected source duration"
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: window.metadataStatus.indexOf("Error:") === 0 ? text + ". Retry metadata to attempt decoding again." : text
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Button {
-                        id: clearSelectedAudio
-                        objectName: "clearSelectedAudio"
-                        text: "Clear selection"
-                        activeFocusOnTab: true
-                        enabled: window.selectedName !== ""
-                        Accessible.name: "Clear selected audio"
-                        Accessible.role: Accessible.Button
-                        Accessible.description: window.selectedName !== "" ? "Clear the selected audio source and return analysis details to the empty state: " + window.selectedName : "No audio source is selected."
-                        ToolTip.text: window.selectedName !== "" ? "Clear " + window.selectedName : "No audio source selected"
-                        onClicked: { window.clearSelectedAudio(); clearSelectedAudio.forceActiveFocus() }
-                    }
-                    Button {
-                        id: analyzeSelectedAudio
-                        objectName: "analyzeSelectedAudio"
-                        text: "Analyze selected file"
-                        activeFocusOnTab: true
-                        enabled: window.selectedAudioUrl.toString() !== "" && window.analysisJobBridge !== null && window.analysisJobBridge.submitSelectedFile !== undefined && window.analysisJobBridge.status !== "Queued" && window.analysisJobBridge.status !== "Running"
-                        Accessible.name: "Analyze selected audio file"
-                        Accessible.role: Accessible.Button
-                        Accessible.description: enabled ? "Fingerprint the selected local file and queue real offline analysis." : (window.analysisJobBridge && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "Analysis is already active for the selected source; wait for completion or cancel before submitting again." : "Select a local audio file before queueing analysis.")
-                        ToolTip.text: "Fingerprint and queue analysis for the selected audio file"
-                        onClicked: {
-                            const accepted = window.analysisJobBridge.submitSelectedFile(window.urlToLocalPath(window.selectedAudioUrl))
-                            if (accepted)
-                                window.clearVisualizationForCaptureState("Fresh Library analysis queued; previous visualization evidence is stale until completion.")
-                            window.announceVisualizationRecovery(accepted ? "Selected audio analysis queued." : "Selected audio analysis could not be queued; check the source and retry.")
-                            analyzeSelectedAudio.forceActiveFocus()
-                        }
-                    }
-                    Label {
-                        id: metadataStatusLabel
-                        objectName: "metadataStatus"
-                        text: window.metadataStatus
-                        activeFocusOnTab: true
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                        Accessible.name: "Audio metadata status: " + text
-                        ToolTip.text: "Current metadata status"
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: window.metadataStatus.indexOf("Error:") === 0 ? text + ". Retry metadata is available for this selected source." : text
-                    }
-                    Button {
-                        id: retryMetadata
-                        objectName: "retryMetadata"
-                        text: "Retry metadata"
-                        visible: window.selectedAudioUrl.toString() !== "" && window.metadataStatus.indexOf("Error:") === 0
-                        activeFocusOnTab: true
-                        enabled: visible && !window.metadataRetryPending
-                        Accessible.name: "Retry metadata"
-                        Accessible.role: Accessible.Button
-                        Accessible.description: "Retry reading metadata for the selected audio source after an error. Current status: " + window.metadataStatus
-                        ToolTip.text: "Retry metadata for the selected source"
-                        onClicked: {
-                            window.metadataRetryPending = true
-                            window.dialogs.metadataRetryCooldown.restart()
-                            window.metadataBridge.inspect(window.selectedAudioUrl)
-                            window.announceVisualizationRecovery("Metadata retry requested for " + window.selectedName + ".")
-                            retryMetadata.forceActiveFocus()
-                        }
-                    }
-                    Label {
-                        id: metadataErrorGuidance
-                        objectName: "metadataErrorGuidance"
-                        activeFocusOnTab: true
-                        text: "Metadata could not be read. Retry this file or clear the selection and choose another source."
-                        visible: window.metadataStatus.indexOf("Error:") === 0
-                        Accessible.name: "Metadata error recovery guidance: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text + " Use Retry metadata to try the selected source again, or Clear selection to choose another source."
-                        ToolTip.text: "Metadata error recovery guidance"
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        objectName: "detailsAvailability"
-                        ToolTip.text: "Current analysis and playback detail status"
-                        text: window.selectedName && window.analysisPresentationBridge ? ("BPM " + window.analysisPresentationBridge.bpm + " · Key " + window.analysisPresentationBridge.key + " · Beats " + window.analysisPresentationBridge.beatCount + " · Observed frames " + window.analysisPresentationBridge.observedFrames) : "Select an audio file to inspect its read-only details."
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        Accessible.name: "Analysis and playback status: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text + (window.libraryAnalysisResultReady ? " Analysis is source-linked and ready." : " Analysis is provisional until an accepted source-linked result is available.")
-                    }
-                    Label {
-                        id: analysisUncertainty
-                        objectName: "analysisUncertainty"
-                        activeFocusOnTab: true
-                        ToolTip.text: "Analysis uncertainty and evidence limitations"
-                        text: window.selectedName
-                              ? "Track key: Unknown · No validated track-level key. Window evidence is provisional and source-attributed."
-                              : "Track key: Unknown until a source is selected."
-                        Accessible.name: "Analysis uncertainty: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text + " Treat this as provisional evidence until source-linked analysis is accepted."
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        id: analysisFreshness
-                        objectName: "analysisFreshness"
-                        activeFocusOnTab: true
-                        ToolTip.text: "Analysis freshness and source-link status"
-                        text: window.selectedName && window.analysisJobBridge && window.analysisJobBridge.status === "Complete" ? "Analysis freshness: source-linked analysis complete." : "Analysis freshness: waiting for source-linked analysis evidence."
-                        Accessible.name: "Analysis freshness: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text + (window.selectedName && window.analysisJobBridge && window.analysisJobBridge.status === "Complete" ? " This result is ready for source-linked presentation." : " Wait for accepted source-linked analysis before treating details as current.")
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        id: analysisProvenance
-                        objectName: "analysisProvenance"
-                        activeFocusOnTab: true
-                        visible: window.analysisJobBridge !== null && window.analysisJobBridge.engineVersion !== ""
-                        text: visible ? ("Analysis provenance: " + window.analysisJobBridge.engineVersion + " · " + window.analysisJobBridge.configurationId + " · " + window.analysisJobBridge.analysisMode) : ""
-                        Accessible.name: "Analysis provenance: " + text
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: visible ? "Engine, configuration, and mode used for the selected analysis; this identifies the evidence provenance." : "Analysis provenance is unavailable until analysis is queued."
-                        ToolTip.text: "Engine, configuration, and mode for the selected analysis"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                    }
-                    Label {
-                        objectName: "sourceWorkflowStatus"
-                        ToolTip.text: "Selected source playback and metadata workflow status"
-                        text: window.selectedAudioUrl.toString() === ""
-                              ? "Select an audio source to inspect and play it."
-                              : "Source workflow · playback: " + (window.playbackBridge ? window.playbackBridge.state : "unavailable") + " · analysis: " + (window.analysisJobBridge === null ? "unavailable" : ((window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "in progress" : (window.analysisJobBridge.status === "Complete" ? "ready" : "retry available"))) + " · " + window.metadataStatus
-                        Accessible.name: "Selected source workflow status"
-                        Accessible.role: Accessible.StaticText
-                        Accessible.description: text
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Label {
-                            text: !window.selectedName ? "Queued · select an audio source to begin analysis." : (window.analysisJobBridge ? (window.analysisJobBridge.status + " · " + (window.analysisJobBridge.progressKnown ? Math.round(window.analysisJobBridge.progressFraction * 100) + "% · " : "") + "observed " + window.analysisJobBridge.frames + (window.analysisJobBridge.progressKnown ? " of " + window.analysisJobBridge.totalFrames : "") + " frames.") : "Analysis progress unavailable")
-                            id: analysisProgress
-                            objectName: "analysisProgress"
-                            activeFocusOnTab: true
-                            Accessible.name: "Analysis progress: " + text
-                            ToolTip.text: "Current analysis progress and observed frame count"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: text
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisSourcePath
-                            objectName: "analysisSourcePath"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.sourcePath !== ""
-                            text: visible ? ("Analysis source: " + window.analysisJobBridge.sourcePath) : ""
-                            Accessible.name: "Analysis source"
-                            Accessible.description: visible ? text : "No analysis source is selected."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideMiddle
-                        }
-                        Label {
-                            id: analysisFailureReason
-                            objectName: "analysisFailureReason"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.failureReason !== ""
-                            text: visible ? ("Analysis issue: " + window.analysisJobBridge.failureReason) : ""
-                            Accessible.name: "Analysis failure reason"
-                            Accessible.description: visible ? text + ". Use Retry analysis or discard recovery when the status permits." : "No analysis failure has been reported."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisRecoveryStatus
-                            objectName: "analysisRecoveryStatus"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.recoveryStatus !== ""
-                            text: visible ? ("Recovery status: " + window.analysisJobBridge.recoveryStatus) : ""
-                            Accessible.name: "Analysis recovery status"
-                            Accessible.description: visible ? text + ". Review admission and queue status before choosing Retry or discard recovery." : "No recovery reset has been performed."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Button {
-                            id: reopenStorage
-                            objectName: "reopenStorage"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.open !== undefined
-                            enabled: visible && (storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0)
-                            text: "Reopen storage"
-                            Accessible.name: "Reopen analysis storage"
-                            Accessible.description: "Retry opening the configured storage database and refresh persisted recovery runs."
-                            ToolTip.text: Accessible.description
-                            onClicked: {
-                                storageRecovery.open()
-                                window.announceVisualizationRecovery("Storage reopen requested; persisted recovery will refresh when the database is available.")
-                                forceActiveFocus()
-                            }
-                        }
-                        Label {
-                            objectName: "persistedRecoveryResetStatus"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.resetStatus !== undefined && storageRecovery.resetStatus !== ""
-                            text: visible ? ("Persisted recovery status: " + storageRecovery.resetStatus) : ""
-                            Accessible.name: "Persisted recovery reset status"
-                            Accessible.description: visible ? text : "No persisted recovery reset has been performed."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisBatchStatus
-                            objectName: "analysisBatchStatus"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount !== undefined
-                            text: visible ? ("Batch queue · accepted " + window.analysisJobBridge.batchAcceptedCount
-                                  + " · rejected " + window.analysisJobBridge.batchRejectedCount
-                                  + " · published " + window.analysisJobBridge.batchResultsPublished
-                                  + " · failed " + window.analysisJobBridge.batchFailedCount
-                                  + " · cancelled " + window.analysisJobBridge.batchCancelledCount
-                                  + " · complete " + window.analysisJobBridge.batchCompletedCount
-                                  + " · queued " + window.analysisJobBridge.batchQueuedCount
-                                  + (window.analysisJobBridge.batchCapacity !== undefined ? (" · capacity " + window.analysisJobBridge.batchCapacity) : "")
-                                  + (typeof storageRecovery !== "undefined" && storageRecovery.analysisError !== "" ? (" · recovery: " + storageRecovery.analysisError) : "")) : ""
-                            Accessible.name: "Batch analysis queue status: " + text
-                            ToolTip.text: "Accepted, rejected, and capacity limits for the analysis queue"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? "Live batch lifecycle and result counts: " + text + ". Rejected work indicates admission limits; terminal failures use Retry or discard recovery." : "Batch queue status is unavailable until the analysis bridge reports it."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisQueueProgress
-                            objectName: "analysisQueueProgress"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null
-                            text: visible ? ("Queue state: " + window.analysisJobBridge.status + " · frames " + window.analysisJobBridge.frames
-                                  + (window.analysisJobBridge.canRetry ? " · retry available" : "")
-                                  + (typeof storageRecovery !== "undefined" && storageRecovery.analysisError !== "" ? (" · recovery: " + storageRecovery.analysisError) : "")) : ""
-                            Accessible.name: "Analysis queue progress"
-                            Accessible.description: visible ? "Live worker progress and retry state: " + text + ". Use Cancel, Retry, or discard recovery according to the reported state." : "Analysis queue progress is unavailable."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        ProgressBar {
-                            id: analysisBatchProgressBar
-                            objectName: "analysisBatchProgressBar"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount > 0
-                            Layout.fillWidth: true
-                            from: 0
-                            to: 1
-                            value: visible && window.analysisJobBridge.batchProgressKnown
-                                   ? Math.min(1, Math.max(0, window.analysisJobBridge.batchProgressFraction))
-                                   : visible && window.analysisJobBridge.batchAcceptedCount > 0
-                                     ? Math.min(1, (window.analysisJobBridge.batchCompletedCount + window.analysisJobBridge.batchFailedCount + window.analysisJobBridge.batchCancelledCount) / window.analysisJobBridge.batchAcceptedCount)
-                                   : 0
-                            indeterminate: visible && !window.analysisJobBridge.batchProgressKnown && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") && value === 0
-                            Accessible.name: "Analysis batch completion"
-                            Accessible.role: Accessible.ProgressBar
-                            Accessible.description: visible ? (window.analysisJobBridge.batchProgressKnown ? "Determinate source-frame progress for the accepted analysis batch." : "Completed, failed, or cancelled items out of the accepted analysis batch; source-frame total is not available yet.") + " Cancel is available while running; retry or discard recovery is available after terminal failure." : "Batch progress is unavailable."
-                            ToolTip.text: visible ? "Batch completion: " + Math.round(value * 100) + "%" : "Batch progress unavailable"
-                        }
-                        Label {
-                            id: analysisBatchLastResult
-                            objectName: "analysisBatchLastResult"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchLastResult !== ""
-                            text: visible ? ("Latest batch result: " + window.analysisJobBridge.batchLastResult) : ""
-                            Accessible.name: "Latest batch analysis result"
-                            Accessible.description: visible ? text + ". This result is source-linked; review batch status for retry or discard recovery." : "No batch analysis result is available."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            id: analysisBatchPublicationSummary
-                            objectName: "analysisBatchPublicationSummary"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount > 0
-                            text: visible ? ("Verified batch publication: " + window.analysisJobBridge.batchResultsPublished + " result(s) published · " + window.analysisJobBridge.batchQueuedCount + " queued · " + window.analysisJobBridge.batchFailedCount + " failed · " + window.analysisJobBridge.batchCancelledCount + " cancelled") : ""
-                            Accessible.name: "Analysis batch publication summary: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? "Counts distinguish results published after verification from work still queued or terminal without publication. Retry or discard recovery applies only to terminal failures." : "No analysis batch is active; no accepted items are available for publication."
-                            ToolTip.text: "Verified publication and terminal batch counts"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisBatchLastSource
-                            objectName: "analysisBatchLastSource"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchLastSource !== ""
-                            text: visible ? "Latest published source: " + window.analysisJobBridge.batchLastSource : ""
-                            Accessible.name: "Latest published analysis source: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? "Source path associated with the most recently verified published batch result. The source remains read-only and tags are never written." : "No verified batch source has been published."
-                            ToolTip.text: "Source path for the latest verified batch result"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideMiddle
-                        }
-                        Button {
-                            id: selectLatestPublishedSource
-                            objectName: "selectLatestPublishedSource"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchLastSource !== ""
-                            text: "Select latest published source"
-                            enabled: visible
-                            Accessible.name: "Select latest published analysis source"
-                            Accessible.role: Accessible.Button
-                            Accessible.description: "Select the source associated with the latest verified batch result and refresh its metadata details."
-                            ToolTip.text: "Select the source associated with the latest verified batch result"
-                            onClicked: {
-                                window.selectedAudioUrl = Qt.resolvedUrl(window.analysisJobBridge.batchLastSource)
-                                window.selectedName = window.selectedAudioUrl.fileName
-                                if (window.metadataBridge) window.metadataBridge.inspect(window.selectedAudioUrl)
-                                window.latestPublishedSourceSelectionStatus = "Selected latest published source: " + window.selectedName
-                                window.announceVisualizationRecovery("Latest published analysis source selected.")
-                                selectLatestPublishedSource.forceActiveFocus()
-                            }
-                        }
-                        Label {
-                            objectName: "latestPublishedSourceSelectionStatus"
-                            visible: window.latestPublishedSourceSelectionStatus !== ""
-                            text: visible ? window.latestPublishedSourceSelectionStatus : ""
-                            Accessible.name: "Latest published source selection status"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? text + ". Metadata refresh was requested for the selected source." : "No latest published source selection has been made."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "persistedRecoveryStatus"
-                            visible: typeof storageRecovery !== "undefined"
-                            text: visible ? (storageRecovery.status + (storageRecovery.retryableRunIds.length > 0 ? (" · retryable runs " + storageRecovery.retryableRunIds.length) : "")) : ""
-                            + (visible && storageRecovery.status.indexOf("retryable recovery runs discarded") >= 0 ? " · " + storageRecovery.status : "")
-                            Accessible.name: "Persisted analysis recovery status: " + text
-                            ToolTip.text: "Saved analysis recovery status and retryable runs"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? text : "Persisted recovery status is unavailable."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisRecoveryNextAction
-                            objectName: "analysisRecoveryNextAction"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null && (window.analysisJobBridge.status === "Cancelled" || window.analysisJobBridge.status === "Failed")
-                            text: visible ? (window.analysisJobBridge.status + " analysis retained for recovery. Use Retry batch to resume accepted work or Discard batch to clear the terminal state.") : ""
-                            Accessible.name: "Analysis recovery next action: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? "The terminal analysis state remains actionable; " + window.analysisJobBridge.batchAcceptedCount + " accepted item(s) can be retried, or discard can clear recovery metadata without changing source audio." : "No terminal analysis recovery action is pending."
-                            ToolTip.text: "Retry or discard the retained analysis recovery state"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "persistedRecoveryRejectionReason"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.status.indexOf("Retry rejected:") >= 0
-                            text: visible ? ("Persisted retry decision: " + storageRecovery.status) : ""
-                            Accessible.name: "Persisted retry rejection reason"
-                            Accessible.description: visible ? text : "No persisted retry rejection has been reported."
-                            Accessible.role: Accessible.StaticText
-                            ToolTip.text: "Why persisted analysis was kept retryable instead of being started"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: analysisAdmissionStatus
-                            objectName: "analysisAdmissionStatus"
-                            activeFocusOnTab: true
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisStatus !== undefined
-                            text: visible ? ("Analysis admission: " + storageRecovery.analysisStatus) : ""
-                            Accessible.name: "Analysis admission status"
-                            Accessible.description: visible ? text + ". Queued or running work can be cancelled; terminal failures can be retried or discarded." : "Analysis admission status is unavailable."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisQueueError"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisError !== ""
-                            text: visible ? storageRecovery.analysisError : ""
-                            Accessible.name: "Analysis queue error"
-                            Accessible.description: visible ? text : "No analysis queue error is present."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "persistedAnalysisProgress"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisFrames !== undefined
-                            text: visible ? ("Persisted analysis progress: " + storageRecovery.analysisFrames + " frames") : ""
-                            Accessible.name: "Persisted analysis progress"
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisCacheStatus"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.cachedResult !== undefined
-                            text: visible ? (storageRecovery.cacheHit ? "Cached analysis ready" : "No cached analysis for the requested identity") : ""
-                            Accessible.name: "Analysis cache status"
-                            Accessible.description: visible ? text : "Analysis cache status is unavailable."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisCacheResult"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.cacheHit
-                            text: visible ? ("Cached result: " + storageRecovery.cachedResult) : ""
-                            Accessible.name: "Cached analysis result"
-                            Accessible.description: visible ? text : "No completed cached analysis result is selected."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            objectName: "analysisWorkerResult"
-                            visible: window.analysisResultMatchesSelection && window.analysisJobBridge.result !== ""
-                            text: visible ? ("Worker result: " + window.analysisJobBridge.result) : ""
-                            Accessible.name: "Worker analysis result"
-                            Accessible.description: visible ? text : "No worker analysis result is available."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            objectName: "analysisQueueOutcome"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.status !== undefined
-                            text: visible ? ("Analysis queue: " + window.analysisJobBridge.status
-                                  + (window.analysisJobBridge.canRetry ? " · retry available" : "")) : ""
-                            Accessible.name: "Analysis queue outcome"
-                            Accessible.description: visible ? text : "Analysis queue outcome is unavailable."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisRecoveryGuidance"
-                            visible: typeof storageRecovery !== "undefined"
-                            text: visible && storageRecovery.status.indexOf("error") >= 0 ? "Analysis recovery unavailable: check storage configuration." : visible && storageRecovery.recoveryAvailable ? "Analysis recovery available: retryable persisted work is waiting." : "Analysis recovery is clear."
-                            Accessible.name: "Analysis recovery guidance"
-                            Accessible.description: text
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "storageTransitionStatus"
-                            visible: typeof storageRecovery !== "undefined" && (storageRecovery.status === "Opening storage" || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0)
-                            text: visible ? ("Storage transition: " + storageRecovery.status + ". Persisted recovery controls were refreshed for this database state.") : ""
-                            Accessible.name: "Storage transition status"
-                            Accessible.description: visible ? text : "No storage transition is active."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisRetryOutcome"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.recoveryAvailable
-                            text: visible ? ("Persisted retry outcome: " + storageRecovery.retryableRunIds.length + " retryable run(s)") : ""
-                            Accessible.name: "Persisted retry outcome"
-                            Accessible.description: visible ? text : "No persisted retryable analysis runs are available."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisStaleState"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisStatus !== undefined && (!window.analysisResultMatchesSelection || storageRecovery.analysisStatus === "Analysis cancelled" || storageRecovery.analysisStatus === "Analysis failed")
-                            text: visible && !window.analysisResultMatchesSelection ? "Prior analysis result hidden because the selected source changed; analyze this source to publish fresh evidence." : visible && (storageRecovery.analysisStatus === "Analysis cancelled" || storageRecovery.analysisStatus === "Analysis failed") ? "Prior analysis result cleared; retry requires fresh source evidence." : ""
-                            Accessible.name: "Analysis stale-result status"
-                            Accessible.description: visible ? text : "No stale analysis result is present."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisRecoveryTransition"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisStatus !== undefined
-                            text: visible && (storageRecovery.analysisStatus === "Analysis queued" || storageRecovery.analysisStatus === "Analysis running") ? "Recovery transition active; previous source labels are not current." : ""
-                            Accessible.name: "Analysis recovery transition"
-                            Accessible.description: visible ? text : "No source or endpoint recovery transition is active."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "analysisCompletionResult"
-                            visible: window.analysisResultMatchesSelection && typeof storageRecovery !== "undefined" && storageRecovery.analysisResult !== ""
-                            text: visible ? ("Completed analysis result: " + storageRecovery.analysisResult) : ""
-                            Accessible.name: "Completed analysis result"
-                            Accessible.description: visible ? text : "No completed analysis result is available."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-                        RowLayout {
-                            objectName: "analysisLifecycleControls"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisStatus !== undefined
-                            Label { text: visible ? storageRecovery.analysisStatus : ""; Accessible.name: "Analysis lifecycle status"; Layout.fillWidth: true }
-                        }
-                        RowLayout {
-                            objectName: "analysisCacheLookupControls"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.findCached !== undefined
-                            Layout.fillWidth: true
-                            spacing: 6
-                            TextField { id: cacheContent; objectName: "analysisCacheContent"; placeholderText: "content identity"; onTextChanged: window.analysisCacheIdentityDirty = true; Accessible.name: "Analysis cache content identity"; Accessible.description: "Content identity used to look up or invalidate a completed analysis cache entry."; Layout.fillWidth: true }
-                            TextField { id: cacheEngine; objectName: "analysisCacheEngine"; placeholderText: "engine"; onTextChanged: window.analysisCacheIdentityDirty = true; Accessible.name: "Analysis cache engine"; Accessible.description: "Analysis engine identity used for the cache lookup."; Layout.fillWidth: true }
-                            TextField { id: cacheConfig; objectName: "analysisCacheConfig"; placeholderText: "configuration"; onTextChanged: window.analysisCacheIdentityDirty = true; Accessible.name: "Analysis cache configuration"; Accessible.description: "Analysis configuration identity used for the cache lookup."; Layout.fillWidth: true }
-                            ComboBox { id: cacheMode; readonly property string text: currentText; objectName: "analysisCacheMode"; model: ["offline", "live"]; currentIndex: 0; Accessible.name: "Analysis cache mode"; Accessible.description: "Choose whether the cache identity applies to offline or live analysis."; Layout.preferredWidth: 120 }
-                            Button {
-                                id: lookupAnalysisCache
-                                objectName: "lookupAnalysisCache"
-                                text: "Check cache"
-                                enabled: window.analysisCacheIdentityReady && typeof storageRecovery !== "undefined" && storageRecovery.storageOpen === true
-                                Accessible.name: "Check analysis cache"
-                                Accessible.description: "Look up a completed result without starting decoder or analysis work."
-                                onClicked: {
-                                    storageRecovery.findCached(cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text)
-                                    window.analysisCacheIdentityDirty = false
-                                    window.announceVisualizationRecovery("Cache lookup requested for the selected analysis identity.")
-                                    lookupAnalysisCache.forceActiveFocus()
-                                }
-                            }
-                            Button {
-                                id: invalidateAnalysisCache
-                                objectName: "invalidateAnalysisCache"
-                                text: "Forget cached result"
-                                enabled: window.analysisCacheIdentityReady && !window.analysisCacheIdentityDirty && typeof storageRecovery !== "undefined" && storageRecovery.storageOpen === true && storageRecovery.cacheHit === true
-                                Accessible.name: "Forget cached analysis"
-                                Accessible.description: enabled ? "Remove this completed cache identity so the next analysis runs again. Source files are not changed." : "Run Check cache and confirm a completed cache hit before forgetting an identity."
-                                onClicked: {
-                                    invalidateCacheDialog.open()
-                                    window.announceVisualizationRecovery("Confirm forgetting the cached result; source audio remains unchanged.")
-                                }
-                            }
-                            Button {
-                                id: reanalyzeInvalidatedCache
-                                objectName: "reanalyzeInvalidatedCache"
-                                text: "Run reanalysis"
-                                visible: window.storageRecoveryBridge && window.storageRecoveryBridge.analysisStatus === "Analysis idle · reanalysis required"
-                                enabled: visible && window.analysisCacheIdentityReady && typeof storageRecovery !== "undefined" && storageRecovery.storageOpen === true && window.urlToLocalPath(window.selectedAudioUrl) !== ""
-                                Accessible.name: "Run fresh analysis"
-                                Accessible.description: "Invalidate this identity and admit fresh analysis work to the queue."
-                                onClicked: {
-                                    reanalyzeCacheDialog.open()
-                                    window.announceVisualizationRecovery("Confirm fresh analysis for the selected cache identity; source audio remains unchanged.")
-                                }
-                            }
-                        }
-                        Dialog {
-                            id: reanalyzeCacheDialog
-                            objectName: "reanalyzeCacheDialog"
-                            title: "Run fresh analysis?"
-                            modal: true
-                            width: Math.min(window.width - 48, 460)
-                            standardButtons: Dialog.Cancel | Dialog.Ok
-                            contentItem: Label {
-                                text: "This invalidates the selected cached identity and queues fresh analysis. The source audio file is not changed."
-                                wrapMode: Text.WordWrap
-                                Accessible.name: "Run fresh analysis confirmation"
-                                Accessible.description: "Confirm invalidating this cache identity and queueing fresh analysis. Source audio is not changed."
-                                Accessible.role: Accessible.StaticText
-                            }
-                            onOpened: {
-                                window.announceVisualizationRecovery("Confirm fresh analysis; source audio remains unchanged.")
-                                standardButton(Dialog.Cancel).forceActiveFocus()
-                            }
-                            onAccepted: {
-                                storageRecovery.reanalyze("reanalyze-" + cacheContent.text, window.urlToLocalPath(window.selectedAudioUrl), cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text)
-                                window.announceVisualizationRecovery("Fresh analysis queued; source audio was not changed.")
-                                reanalyzeCacheDialog.close()
-                                reanalyzeInvalidatedCache.forceActiveFocus()
-                            }
-                            onRejected: reanalyzeInvalidatedCache.forceActiveFocus()
-                        }
-                        Dialog {
-                            id: invalidateCacheDialog
-                            objectName: "invalidateCacheDialog"
-                            title: "Forget cached analysis?"
-                            modal: true
-                            width: Math.min(window.width - 48, 460)
-                            standardButtons: Dialog.Cancel | Dialog.Ok
-                            contentItem: Label {
-                                text: "This removes only the completed cached result for the entered identity. The source audio file is not changed."
-                                wrapMode: Text.WordWrap
-                                Accessible.name: "Forget cached analysis confirmation"
-                                Accessible.description: "Confirm removal of the selected completed cache identity. Source audio is not modified."
-                                Accessible.role: Accessible.StaticText
-                            }
-                            onOpened: {
-                                window.announceVisualizationRecovery("Confirm forgetting the cached result; source audio remains unchanged.")
-                                standardButton(Dialog.Cancel).forceActiveFocus()
-                            }
-                            onAccepted: {
-                                storageRecovery.invalidateCached(cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text)
-                                window.announceVisualizationRecovery("Cached analysis identity forgotten; source audio was not changed.")
-                                invalidateCacheDialog.close()
-                                invalidateAnalysisCache.forceActiveFocus()
-                            }
-                            onRejected: invalidateAnalysisCache.forceActiveFocus()
-                        }
-                        ComboBox {
-                            objectName: "persistedRecoveryRuns"
-                            id: persistedRecoveryRuns
-                            activeFocusOnTab: true
-                            visible: typeof storageRecovery !== "undefined"
-                            model: visible ? storageRecovery.retryableRunIds : []
-                            enabled: visible && count > 0 && !window.storageReopenPending
-                            Accessible.name: "Persisted retryable analysis runs (" + count + ")"
-                            Accessible.role: Accessible.ComboBox
-                            Accessible.description: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Selected persisted recovery run " + storageRecovery.selectedRunId + ". " + (storageRecovery.resetStatus !== undefined && storageRecovery.resetStatus !== "" ? "Recovery status: " + storageRecovery.resetStatus + ". " : "") + "Retry and discard controls are available when the run is retryable. Press Tab to reach them."
-                                : (count > 0 ? "Choose one of " + count + " saved analysis runs to recover. Press Tab to reach retry and discard actions after selection." : "No saved analysis runs available.")
-                            ToolTip.text: count > 0
-                                ? "Choose a saved analysis run to recover" + (typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== "" ? ". Selected: " + storageRecovery.selectedRunId : "")
-                                : "No saved analysis runs available"
-                            onActivated: {
-                                storageRecovery.selectRun(currentText)
-                                window.persistedRecoverySelectionActivated = true
-                                window.announceVisualizationRecovery("Selected persisted recovery run " + currentText + ". Press Tab to reach retry and discard controls when the run is retryable.")
-                                persistedRecoveryRuns.forceActiveFocus()
-                            }
-                        }
-                        Label {
-                            objectName: "persistedRecoverySelectionStatus"
-                            visible: typeof storageRecovery !== "undefined"
-                            text: visible && storageRecovery.selectedRunId !== "" ? ("Recovery selection: " + storageRecovery.selectedRunId + (storageRecovery.analysisRetryable ? " · retry available" : " · waiting for terminal recovery state")) : "No persisted recovery run selected"
-                            Accessible.name: "Persisted recovery selection status"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible && storageRecovery.selectedRunId !== "" ? text + ". Retry and discard actions follow this status; source audio is never modified." : "Select a saved run to expose its recovery actions."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            objectName: "persistedRecoveryRunDetails"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.retryableRunDetails !== undefined && storageRecovery.retryableRunDetails.length > 0
-                            text: visible ? storageRecovery.retryableRunDetails.join("\n") : ""
-                            Accessible.name: "Persisted retryable analysis identities"
-                            Accessible.description: visible && typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Diagnostic details for selected persisted recovery run " + storageRecovery.selectedRunId + ". Includes content identity, source path, and decoder snapshot."
-                                : "Run ID, content identity, source path, and decoder snapshot for each saved retryable analysis."
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            objectName: "persistedRecoveryActionStatus"
-                            visible: typeof storageRecovery !== "undefined"
-                            text: visible && storageRecovery.selectedRunId !== ""
-                                ? ("Recovery actions: " + (storageRecovery.analysisRetryable ? "retry available" : "retry unavailable")
-                                   + (storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0 ? " · reopen storage" : "")
-                                   + (storageRecovery.analysisStatus === "Analysis queued" || storageRecovery.analysisStatus === "Analysis running" ? " · active work" : ""))
-                                : "Select a saved run to expose recovery actions"
-                            Accessible.name: "Persisted recovery action status"
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? text + ". Retry and discard never modify source audio." : "No persisted recovery action is selected."
-                            ToolTip.text: "Current persisted recovery action availability"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Button {
-                            objectName: "discardPersistedRecovery"
-                            id: discardPersistedRecoveryButton
-                            activeFocusOnTab: true
-                            visible: typeof storageRecovery !== "undefined"
-                            enabled: visible && !window.storageReopenPending && storageRecovery.selectedRunId !== "" && storageRecovery.status !== "Storage closed" && storageRecovery.status.indexOf("Storage error:") !== 0 && storageRecovery.analysisStatus !== "Analysis complete" && storageRecovery.analysisStatus !== "Analysis queued" && storageRecovery.analysisStatus !== "Analysis running"
-                            text: "Discard saved run"
-                            Accessible.name: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Discard saved retryable analysis run " + storageRecovery.selectedRunId
-                                : "Discard saved retryable analysis run"
-                            ToolTip.text: "Discard the selected saved analysis run"
-                            Accessible.description: typeof storageRecovery !== "undefined" && (storageRecovery.analysisStatus === "Analysis queued" || storageRecovery.analysisStatus === "Analysis running") ? "The selected run is active; discard is unavailable until terminal resolution." : typeof storageRecovery !== "undefined" && storageRecovery.analysisStatus === "Analysis complete" ? "The selected analysis is complete; no persisted retry record can be discarded." : typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Open confirmation to remove retry record " + storageRecovery.selectedRunId + ". The source audio file is never changed."
-                                : "Open confirmation to remove the selected retryable run record. The source audio file is never changed."
-                            onClicked: {
-                                discardRecoveryDialog.open()
-                                window.announceVisualizationRecovery("Confirm discarding the selected saved recovery run; source audio remains unchanged.")
-                            }
-                        }
-                        Button {
-                            id: retryPersistedRecovery
-                            objectName: "retryPersistedRecovery"
-                            activeFocusOnTab: true
-                            visible: typeof storageRecovery !== "undefined"
-                            enabled: visible && !window.storageReopenPending && storageRecovery.selectedRunId !== "" && storageRecovery.status !== "Storage closed" && storageRecovery.status.indexOf("Storage error:") !== 0 && storageRecovery.analysisRetryable && storageRecovery.analysisStatus !== "Analysis queued" && storageRecovery.analysisStatus !== "Analysis running"
-                            text: "Retry selected run"
-                            onClicked: {
-                                const runId = storageRecovery.selectedRunId
-                                if (window.storageReopenPending || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0) {
-                                    window.announceVisualizationRecovery("Storage became unavailable; retry of " + runId + " was canceled. Reopen storage to refresh recovery runs.")
-                                    reopenStorage.forceActiveFocus()
-                                } else {
-                                    window.overlayPersistedDiagnosticDismissed = true
-                                    storageRecovery.retrySelectedRun()
-                                    window.clearVisualizationForCaptureState("Persisted recovery retry admitted; previous visualization evidence is stale until completion.")
-                                    window.announceVisualizationRecovery("Persisted recovery retry admitted for " + runId + "; reset status cleared.")
-                                    retryPersistedRecovery.forceActiveFocus()
-                                }
-                            }
-                            Accessible.name: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Retry selected persisted analysis run " + storageRecovery.selectedRunId
-                                : "Retry selected persisted analysis run"
-                            Accessible.description: typeof storageRecovery !== "undefined" && (storageRecovery.analysisStatus === "Analysis queued" || storageRecovery.analysisStatus === "Analysis running") ? "The selected run is active; retry is unavailable until it reaches a terminal state." : typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Retry persisted run " + storageRecovery.selectedRunId + " when recovery state confirms retryable work. A persisted discard status clears when retry is admitted."
-                                : "Retry the selected persisted run only when recovery state confirms retryable work. A persisted discard status clears when retry is admitted."
-                        }
-                        Button {
-                            id: discardAllPersistedRecovery
-                            objectName: "discardAllPersistedRecovery"
-                            activeFocusOnTab: true
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.discardRuns !== undefined
-                            enabled: visible && !window.storageReopenPending && storageRecovery.recoveryAvailable
-                            text: "Discard all saved runs"
-                            Accessible.name: "Discard all saved retryable analysis runs"
-                            Accessible.description: "Remove every persisted retry record currently shown. Source audio files are never changed."
-                            onClicked: {
-                                discardAllRecoveryDialog.open()
-                                window.announceVisualizationRecovery("Confirm discarding all saved recovery runs; source audio remains unchanged.")
-                            }
-                        }
-                        Dialog {
-                            id: discardAllRecoveryDialog
-                            objectName: "discardAllRecoveryDialog"
-                            title: "Discard all saved analysis runs?"
-                            modal: true
-                            width: Math.min(window.width - 48, 460)
-                            standardButtons: Dialog.Ok | Dialog.Cancel
-                            contentItem: Label {
-                                text: "This removes " + (typeof storageRecovery !== "undefined" ? storageRecovery.retryableRunIds.length : 0) + " saved retry record(s). Source audio files are not changed."
-                                wrapMode: Text.WordWrap
-                                Accessible.name: "Discard all saved recovery runs confirmation"
-                                Accessible.description: "Confirm removing every persisted retry record currently shown. Source audio files are never changed. Cancel is safe."
-                                Accessible.role: Accessible.StaticText
-                            }
-                            onAccepted: {
-                                if (window.storageReopenPending || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0) {
-                                    window.announceVisualizationRecovery("Storage became unavailable; bulk discard was canceled. Reopen storage to refresh recovery runs.")
-                                    reopenStorage.forceActiveFocus()
-                                } else {
-                                    storageRecovery.discardRuns(storageRecovery.retryableRunIds)
-                                    window.announceVisualizationRecovery("All saved recovery runs discarded.")
-                                    discardAllPersistedRecovery.forceActiveFocus()
-                                }
-                            }
-                            onRejected: discardAllPersistedRecovery.forceActiveFocus()
-                        }
-                        Label {
-                            objectName: "selectedPersistedRecoveryResetStatus"
-                            visible: typeof storageRecovery !== "undefined" && storageRecovery.resetStatus !== undefined && storageRecovery.resetStatus !== ""
-                            text: visible ? ("Selected recovery: " + storageRecovery.resetStatus) : ""
-                            Accessible.name: "Selected persisted recovery status"
-                            Accessible.description: visible ? text : "No selected persisted recovery reset has been performed."
-                            Accessible.role: Accessible.StaticText
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Dialog {
-                            id: discardRecoveryDialog
-                            objectName: "discardRecoveryDialog"
-                            title: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                ? "Discard saved analysis run " + storageRecovery.selectedRunId + "?"
-                                : "Discard saved analysis run?"
-                            modal: true
-                            width: Math.min(window.width - 48, 460)
-                            standardButtons: Dialog.Ok | Dialog.Cancel
-                            contentItem: Label {
-                                text: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                    ? "This removes only retry record " + storageRecovery.selectedRunId + ". The source audio file is not changed."
-                                    : "This removes only the retry record. The source audio file is not changed."
-                                wrapMode: Text.WordWrap
-                                Accessible.name: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
-                                    ? "Discard retryable run " + storageRecovery.selectedRunId + " confirmation"
-                                    : "Discard retryable run confirmation"
-                                Accessible.description: "The selected retry record will be removed; source audio remains unchanged."
-                                Accessible.role: Accessible.StaticText
-                            }
-                            onOpened: {
-                                window.announceVisualizationRecovery("Confirm discard for persisted recovery run " + storageRecovery.selectedRunId + ". Source audio will remain unchanged.")
-                                standardButton(Dialog.Cancel).forceActiveFocus()
-                            }
-                            onAccepted: {
-                                const runId = storageRecovery.selectedRunId
-                                if (window.storageReopenPending || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0) {
-                                    window.announceVisualizationRecovery("Storage became unavailable; discard of " + runId + " was canceled. Reopen storage to refresh recovery runs.")
-                                    reopenStorage.forceActiveFocus()
-                                } else {
-                                    window.overlayPersistedDiagnosticDismissed = true
-                                    storageRecovery.discardSelectedRun()
-                                    window.clearVisualizationForCaptureState("Persisted recovery discard requested; previous visualization evidence is stale until a new accepted result.")
-                                    window.announceVisualizationRecovery("Persisted recovery discard requested for " + runId + "; the status will report if active work prevents removal.")
-                                    discardPersistedRecoveryButton.forceActiveFocus()
-                                }
-                            }
-                            onRejected: {
-                                const runId = storageRecovery.selectedRunId
-                                window.announceVisualizationRecovery("Persisted recovery discard canceled for " + runId + "; selected run was kept.")
-                                discardPersistedRecoveryButton.forceActiveFocus()
-                            }
-                        }
-                        Label {
-                            objectName: "visualizationLayoutState"
-                            text: window.compactHeader ? "Compact visualization layout" : "Expanded visualization layout"
-                            color: window.activeMuted
-                            font.pixelSize: 12
-                            Accessible.name: "Visualization layout: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: "Responsive visualization layout selected from the current control-window width."
-                            ToolTip.text: text
-                        }
-                        Label {
-                            objectName: "analysisBatchActionStatus"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount > 0
-                            text: visible ? ("Batch actions: "
-                                  + ((window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "cancel available" : "cancel unavailable")
-                                  + ((window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? " · retry or discard available" : "")) : ""
-                            Accessible.name: "Analysis batch action status: " + text
-                            Accessible.role: Accessible.StaticText
-                            Accessible.description: visible ? text + ". " + window.analysisJobBridge.batchAcceptedCount + " accepted item(s) are represented; actions retain source audio and return focus after completion." : "No analysis batch actions are available."
-                            ToolTip.text: "Current analysis batch action availability"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Button {
-                            objectName: "retryAnalysisBatch"
-                            id: retryAnalysisBatchButton
-                            activeFocusOnTab: true
-                            text: "Retry batch"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.retryBatch !== undefined && window.analysisJobBridge.batchAcceptedCount > 0
-                            enabled: visible && (window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled")
-                            Accessible.name: "Retry analysis batch"
-                            Accessible.description: visible ? "Retry cancelled or failed analysis items retained in the current batch. Current state: " + window.analysisJobBridge.status + "; accepted items: " + window.analysisJobBridge.batchAcceptedCount + "." : "Retry batch is unavailable."
-                            ToolTip.text: Accessible.description
-                            onClicked: {
-                                if (!window.analysisJobBridge || (window.analysisJobBridge.status !== "Failed" && window.analysisJobBridge.status !== "Cancelled")) {
-                                    window.announceVisualizationRecovery("Analysis batch is no longer retryable; no batch retry was dispatched.")
-                                    retryAnalysisBatchButton.forceActiveFocus()
-                                } else { const accepted = window.analysisJobBridge.retryBatch(); if (accepted) window.clearVisualizationForCaptureState("Analysis batch retry queued; previous visualization evidence is stale until completion."); window.announceVisualizationRecovery(accepted ? "Analysis batch retry queued; focus will return after a fresh accepted result." : "Analysis batch retry was rejected; the retained operations are no longer retryable."); retryAnalysisBatchButton.forceActiveFocus() } analysisBatchStatus.forceActiveFocus()
-                            }
-                        }
-                        Button {
-                            objectName: "discardAnalysisBatch"
-                            id: discardAnalysisBatchButton
-                            activeFocusOnTab: true
-                            text: "Discard batch"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.discardBatch !== undefined && window.analysisJobBridge.batchAcceptedCount > 0
-                            enabled: visible && (window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled")
-                            Accessible.name: "Discard analysis batch"
-                            Accessible.description: visible ? "Clear the terminal batch recovery state without changing source audio. Current state: " + window.analysisJobBridge.status + "; accepted items: " + window.analysisJobBridge.batchAcceptedCount + ". Confirmation is required; focus returns here after the dialog." : "Discard batch is unavailable."
-                            ToolTip.text: Accessible.description
-                            onClicked: discardAnalysisBatchDialog.open()
-                        }
-                        Dialog {
-                            id: discardAnalysisBatchDialog; objectName: "discardAnalysisBatchDialog"; modal: true; width: Math.min(window.width - 48, 460); title: "Discard analysis batch?"; standardButtons: Dialog.Ok | Dialog.Cancel
-                            contentItem: Label { text: "This clears the retained batch recovery state. Source audio is not changed."; wrapMode: Text.WordWrap; Accessible.name: "Discard analysis batch confirmation"; Accessible.description: "Clear the retained batch recovery state without changing source audio. Cancel is focused first; Tab reaches the destructive OK action."; Accessible.role: Accessible.StaticText }
-                            onOpened: { window.announceVisualizationRecovery("Confirm discard of the analysis batch; source audio will remain unchanged."); standardButton(Dialog.Cancel).forceActiveFocus() }
-                            onAccepted: {
-                                if (!window.analysisJobBridge || (window.analysisJobBridge.status !== "Failed" && window.analysisJobBridge.status !== "Cancelled")) { window.announceVisualizationRecovery("Analysis batch is no longer discardable; no batch recovery was discarded."); retryAnalysisBatchButton.forceActiveFocus() }
-                                else { window.analysisJobBridge.discardBatch(); window.clearVisualizationForCaptureState("Analysis batch recovery discarded; previous visualization evidence is stale until a new accepted result."); window.announceVisualizationRecovery("Analysis batch recovery discarded; focus remains on the recovery controls."); discardAnalysisBatchButton.forceActiveFocus() } analysisBatchStatus.forceActiveFocus()
-                            }
-                            onRejected: discardAnalysisBatchButton.forceActiveFocus()
-                        }
-                        Button {
-                            id: cancelAnalysisBatch
-                            objectName: "cancelAnalysisBatch"
-                            activeFocusOnTab: true
-                            text: "Cancel batch"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.cancelBatch !== undefined && window.analysisJobBridge.batchAcceptedCount > 0
-                            enabled: visible && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running")
-                            Accessible.name: "Cancel analysis batch"
-                            Accessible.description: visible && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "Cancel all queued or running analysis items retained in the current batch. Current state: " + window.analysisJobBridge.status + "; accepted items: " + window.analysisJobBridge.batchAcceptedCount + "." : "Batch cancel is unavailable because the current batch is no longer active."
-                            ToolTip.text: Accessible.description
-                            onClicked: {
-                                if (!window.analysisJobBridge || (window.analysisJobBridge.status !== "Queued" && window.analysisJobBridge.status !== "Running")) {
-                                    window.announceVisualizationRecovery("Analysis batch is no longer active; no batch cancel was dispatched.")
-                                    retryAnalysisBatchButton.forceActiveFocus()
-                                } else { window.analysisJobBridge.cancelBatch(); window.clearVisualizationForCaptureState("Analysis batch cancelled; previous visualization evidence is stale until replacement analysis completes."); window.announceVisualizationRecovery("Analysis batch cancelled; waiting for a replacement accepted snapshot."); cancelAnalysisBatch.forceActiveFocus() } analysisBatchStatus.forceActiveFocus()
-                            }
-                        }
-                        Button {
-                            id: retryAnalysis
-                            text: "Retry analysis"
-                            objectName: "retryAnalysis"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null
-                            enabled: window.analysisJobBridge !== null && window.analysisJobBridge.canRetry === true
-                            Accessible.name: "Retry analysis"
-                            Accessible.description: "Retry the last source-attributed analysis operation after cancellation or failure."
-                            onClicked: { window.retryVisualizationAnalysis(); retryAnalysis.forceActiveFocus() }
-                            ToolTip.text: Accessible.description
-                        }
-                        QtObject {
-                            id: retryAdmittedAnalysis
-                            objectName: "retryAdmittedAnalysis"
-                            readonly property bool visible: retryAnalysis.visible
-                            readonly property bool enabled: retryAnalysis.enabled
-                            function clicked() { retryAnalysis.clicked() }
-                            function forceActiveFocus() { retryAnalysis.forceActiveFocus() }
-                        }
-                        Button {
-                            id: discardAnalysisButton
-                            objectName: "discardAnalysis"
-                            activeFocusOnTab: true
-                            text: "Discard recovery"
-                            visible: window.analysisJobBridge !== null && window.analysisJobBridge.discard !== undefined
-                            enabled: visible && window.analysisJobBridge.canRetry
-                            Accessible.name: "Discard analysis recovery"
-                            Accessible.description: "Clear the failed or cancelled analysis recovery state without changing source audio. Confirmation is required."
-                            ToolTip.text: Accessible.description
-                            onClicked: {
-                                window.announceVisualizationRecovery("Confirm discard of analysis recovery; source audio will remain unchanged.")
-                                discardAnalysisDialog.open()
-                            }
-                        }
-                        Dialog {
-                            id: discardAnalysisDialog
-                            modal: true
-                            width: Math.min(window.width - 48, 460)
-                            title: "Discard analysis recovery?"
-                            standardButtons: Dialog.Ok | Dialog.Cancel
-                            contentItem: Label {
-                                text: "This clears the retained analysis recovery state. Source audio is not changed."
-                                wrapMode: Text.WordWrap
-                                Accessible.name: "Discard analysis recovery confirmation"
-                                Accessible.role: Accessible.StaticText
-                            }
-                            onOpened: standardButton(Dialog.Cancel).forceActiveFocus()
-                            onRejected: discardAnalysisButton.forceActiveFocus()
-                            onAccepted: {
-                                if (!window.analysisJobBridge || !window.analysisJobBridge.canRetry) {
-                                    window.announceVisualizationRecovery("Analysis recovery changed before discard; no recovery was discarded. Retry remains available when the worker reaches a terminal state.")
-                                    retryAnalysis.forceActiveFocus()
-                                } else { window.analysisJobBridge.discard(); window.clearVisualizationForCaptureState("Analysis recovery discarded; previous visualization evidence is stale until a new accepted result."); window.announceVisualizationRecovery("Analysis recovery discarded; focus remains on the recovery controls."); retryAnalysis.forceActiveFocus() }
-                            }
-                        }
-                        Button {
-                            id: cancelAnalysisButton
-                            objectName: "cancelAdmittedAnalysis"
-                            text: "Cancel analysis"
-                            activeFocusOnTab: true
-                            visible: window.analysisJobBridge !== null
-                            enabled: visible && window.analysisJobBridge.canCancel
-                            Accessible.name: "Cancel analysis"
-                            Accessible.description: "Cancel the active source-attributed analysis operation."
-                            ToolTip.text: Accessible.description
-                            onClicked: {
-                                if (!window.analysisJobBridge || !window.analysisJobBridge.canCancel) {
-                                    window.announceVisualizationRecovery("Analysis is no longer active; cancel was not dispatched.")
-                                    retryAnalysis.forceActiveFocus()
-                                } else {
-                                    window.analysisJobBridge.cancel()
-                                    window.announceVisualizationRecovery("Analysis cancelled; waiting for a replacement accepted snapshot.")
-                                    cancelAnalysis.forceActiveFocus()
-                                }
-                            }
-                        }
-                        QtObject {
-                            id: cancelAnalysis
-                            objectName: "cancelAnalysis"
-                            readonly property bool visible: true
-                            readonly property bool enabled: window.analysisJobBridge !== null && window.analysisJobBridge.canCancel === true
-                            function clicked() { cancelAnalysisButton.clicked() }
-                            function forceActiveFocus() { cancelAnalysisButton.forceActiveFocus() }
-                        }
-                        BusyIndicator {
-                            objectName: "analysisWaitingIndicator"
-                            running: window.selectedName !== "" && window.analysisJobBridge && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running")
-                            visible: running
-                            Accessible.name: "Analysis waiting indicator"
-                            Accessible.description: "Analysis is waiting for the first observed frame; progress percentage is not available yet."
-                            ToolTip.text: "Analysis is waiting for the first observed frame"
-                        }
-                    }
-                }
-            }
-            Item { Layout.preferredHeight: 24 }
+
+            Item { Layout.preferredHeight: 20 }
         }
     }
 }

@@ -34,8 +34,8 @@ ApplicationWindow {
     property bool startupComplete: false
     property bool overlayScreenRecoveryInFlight: false
     property string lastSelectedEndpointId: ""
-    width: 1080
-    height: 740
+    width: 1220
+    height: 780
     minimumWidth: 640
     minimumHeight: 480
     title: "Beatglass"
@@ -67,8 +67,10 @@ ApplicationWindow {
 
     readonly property var themeNames: themeTokens.themeNames
     readonly property var themeBackgrounds: themeTokens.themeBackgrounds
+    readonly property var themeRails: themeTokens.themeRails
     readonly property var themeSurfaces: themeTokens.themeSurfaces
     readonly property var themeSurfaceRaised: themeTokens.themeSurfaceRaised
+    readonly property var themeSelected: themeTokens.themeSelected
     readonly property var themeBorders: themeTokens.themeBorders
     readonly property var themeForegrounds: themeTokens.themeForegrounds
     readonly property var themeMutedForegrounds: themeTokens.themeMutedForegrounds
@@ -78,19 +80,29 @@ ApplicationWindow {
     readonly property string visualizationLowColor: themePreferencesBridge ? themePreferencesBridge.lowColor : "#38bdf8"
     readonly property string visualizationMidColor: themePreferencesBridge ? themePreferencesBridge.midColor : "#a78bfa"
     readonly property string visualizationHighColor: themePreferencesBridge ? themePreferencesBridge.highColor : "#f472b6"
-    property int selectedThemeIndex: themePreferencesBridge ? themePreferencesBridge.themeIndex : 0
+    property int selectedThemeIndex: themePreferencesBridge ? themePreferencesBridge.themeIndex : 1
     property string selectedTheme: themeNames[selectedThemeIndex]
     readonly property color activeBg: themeBackgrounds[selectedThemeIndex]
+    readonly property color activeRail: themeRails[selectedThemeIndex]
     readonly property color activeSurface: themeSurfaces[selectedThemeIndex]
     readonly property color activeSurfaceRaised: themeSurfaceRaised[selectedThemeIndex]
+    readonly property color activeSelected: themeSelected[selectedThemeIndex]
     readonly property color activeBorder: themeBorders[selectedThemeIndex]
     readonly property color activeFg: themeForegrounds[selectedThemeIndex]
     readonly property color activeMuted: themeMutedForegrounds[selectedThemeIndex]
     readonly property color activeAccent: themeAccentColors[selectedThemeIndex]
     readonly property color activeAccentText: themeAccentTexts[selectedThemeIndex]
+    readonly property color activeCyan: themeTokens.themeCyans[selectedThemeIndex]
+    readonly property color activePink: themeTokens.themePinks[selectedThemeIndex]
+    readonly property color activeViolet: themeTokens.themeViolets[selectedThemeIndex]
+    readonly property color activeGold: themeTokens.themeGolds[selectedThemeIndex]
 
     property var metadataBridge: metadata
+    property var djBridgeBridge: typeof djBridge !== "undefined" ? djBridge : null
     property var playbackBridge: typeof playbackSession !== "undefined" ? playbackSession : null
+    property bool trackDetailOpen: false
+    property string librarySortField: "name"
+    property int trackCacheVersion: 0
     property var liveBridge: livePresentation
     property var analysisJobBridge: typeof analysisJob !== "undefined" ? analysisJob : null
     property var analysisPresentationBridge: typeof analysisPresentation !== "undefined" ? analysisPresentation : null
@@ -103,6 +115,7 @@ ApplicationWindow {
     property var libraryCatalogBridge: typeof libraryCatalog !== "undefined" ? libraryCatalog : null
     property var libraryPreferencesBridge: typeof libraryPreferences !== "undefined" ? libraryPreferences : null
     property var visualizationPresentationBridge: typeof visualizationPresentation !== "undefined" ? visualizationPresentation : null
+    property var trackVisualizationPresentationBridge: typeof trackVisualizationPresentation !== "undefined" ? trackVisualizationPresentation : null
 
     readonly property bool analysisResultMatchesSelection: analysisJobBridge !== null
         && selectedAudioUrl.toString() !== ""
@@ -630,6 +643,7 @@ ApplicationWindow {
 
     Connections {
         target: window.playbackBridge
+        ignoreUnknownSignals: true
         function onChanged() {
             if (window.playbackBridge.state === "Stopped") {
                 window.clearVisualizationForCaptureState("Playback stopped; accepted visualization snapshot cleared.")
@@ -651,16 +665,19 @@ ApplicationWindow {
 
     Connections {
         target: window.endpointSelectionBridge
+        ignoreUnknownSignals: true
         function onChanged() { window.handleOverlayEndpointChanged() }
     }
 
     Connections {
         target: window.captureMonitorBridge
+        ignoreUnknownSignals: true
         function onChanged() { window.handleCaptureMonitorStatusChanged() }
     }
 
     Connections {
         target: window.metadataBridge
+        ignoreUnknownSignals: true
         function onStatusChanged(text) { window.metadataStatus = text }
     }
 
@@ -834,34 +851,42 @@ ApplicationWindow {
     }
 
     // --- Main window chrome & pages ---
-    header: AppHeader {
-        id: appHeader
-        window: appRoot
-    }
-
     background: Rectangle {
         color: window.themeBackgrounds[window.selectedThemeIndex]
     }
 
-    StackLayout {
-        objectName: "workspacePages"
+    RowLayout {
         anchors.fill: parent
-        currentIndex: appHeader.navigation.currentIndex
+        spacing: 0
 
-        LibraryPage {
-            id: libraryPage
+        AppHeader {
+            id: appHeader
             window: appRoot
-            files: files
+            Layout.fillHeight: true
+            Layout.preferredWidth: window.compactWindow ? 62 : 210
         }
 
-        DjPage {
-            id: djPage
-            window: appRoot
-        }
+        StackLayout {
+            objectName: "workspacePages"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: appHeader.navigation.currentIndex
 
-        SettingsPage {
-            id: settingsPage
-            window: appRoot
+            LibraryPage {
+                id: libraryPage
+                window: appRoot
+                files: files
+            }
+
+            DjPage {
+                id: djPage
+                window: appRoot
+            }
+
+            SettingsPage {
+                id: settingsPage
+                window: appRoot
+            }
         }
     }
 }
