@@ -155,6 +155,10 @@ QtObject {
             window.selectedAudioUrl = url
             window.metadataRetryPending = false
             window.metadataBridge.inspect(url)
+            const localPath = urlToLocalPath(url)
+            if (window.analysisJobBridge && window.analysisJobBridge.loadCachedTrack !== undefined) {
+                window.analysisJobBridge.loadCachedTrack(localPath)
+            }
             window.announceVisualizationRecovery("Selected source changed; prior analysis presentation is stale until this source is analyzed.")
             window.libraryPage.analyzeSelectedAudio.forceActiveFocus()
         }

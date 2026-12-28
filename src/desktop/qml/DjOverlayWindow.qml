@@ -12,13 +12,16 @@ Window {
     property alias overlayPulseStatus: overlayPulseStatus
     property alias overlayCaptureStatus: overlayCaptureStatus
 
+    property string overlayAudioMode: "waveform"
+    readonly property bool compactOverlay: width < 360 || height < 235
+
     title: "Beatglass overlay"
     onClosing: function(close) { djOverlay.window.handleOverlayWindowClosing(close) }
     visible: false
-    width: 368
-    height: 206
-    minimumWidth: 264
-    minimumHeight: 172
+    width: 440
+    height: 306
+    minimumWidth: 280
+    minimumHeight: 176
     color: "transparent"
     palette.window: djOverlay.window.activeBg
     palette.windowText: djOverlay.window.activeFg
@@ -33,33 +36,35 @@ Window {
         id: overlaySurface
         objectName: "overlaySurface"
         anchors.fill: parent
-        radius: djOverlay.window.v2Tokens.radiusLg
-        color: djOverlay.window.activeSurface
+        radius: 12
+        color: djOverlay.window.selectedTheme === "Light" ? djOverlay.window.activeSurface : "#111b21"
         opacity: djOverlay.window.overlayBridge ? Math.max(0.2, Math.min(1.0, djOverlay.window.overlayBridge.opacity)) : 0.94
         property color pulseColor: (djOverlay.window.selectedTheme === "Light" || djOverlay.window.selectedTheme === "Yellow")
             ? Qt.darker(djOverlay.window.activeAccent, 1.25)
             : Qt.lighter(djOverlay.window.activeAccent, 1.2)
-        border.color: pulseOpacity > 0 ? pulseColor : djOverlay.window.activeBorder
+        border.color: pulseOpacity > 0 ? pulseColor : (djOverlay.window.selectedTheme === "Light" ? djOverlay.window.activeBorder : "#526c6f")
         property real pulseOpacity: 0.0
         Accessible.name: "Overlay beat pulse"
         Accessible.role: Accessible.StaticText
         Accessible.description: "Beat-synchronized visual metronome; " + (djOverlay.window.liveBridge.status === "Tracking" && isFinite(Number(djOverlay.window.liveBridge.tempo)) && Number(djOverlay.window.liveBridge.tempo) > 0 ? "tracking at " + djOverlay.window.liveBridge.tempo + " BPM" : "waiting for valid live BPM") + (djOverlay.window.themePreferencesBridge && djOverlay.window.themePreferencesBridge.reduceMotion ? "; reduced motion disables pulsing" : ".")
-        border.width: 1.5 + pulseOpacity * 2.5
+        border.width: 1.5 + pulseOpacity * 2.0
         Behavior on pulseOpacity { enabled: !djOverlay.window.themePreferencesBridge || !djOverlay.window.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
         Behavior on border.width { enabled: !djOverlay.window.themePreferencesBridge || !djOverlay.window.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 100 } }
 
+        // Top glowing mint hairline
         Rectangle {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.topMargin: 1
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
             height: 2
             radius: 1
             color: djOverlay.window.activeAccent
-            opacity: 0.75 + overlaySurface.pulseOpacity * 0.25
+            opacity: 0.55 + overlaySurface.pulseOpacity * 0.45
         }
+
         Timer {
             id: beatPulse
             objectName: "beatPulse"
@@ -77,9 +82,7 @@ Window {
             target: djOverlay.window.themePreferencesBridge
             function onReduceMotionChanged() {
                 if (djOverlay.window.themePreferencesBridge && djOverlay.window.themePreferencesBridge.reduceMotion) {
-                    beatPulse.stop()
-                    pulseFade.stop()
-                    overlaySurface.pulseOpacity = 0.0
+                    beatPulse.stop(); pulseFade.stop(); overlaySurface.pulseOpacity = 0.0
                     djOverlay.window.overlayPulseAnnouncement = "Beat pulse disabled because reduced motion is enabled."
                     djOverlay.window.themePreferenceAnnouncement = "Reduced motion enabled for " + djOverlay.window.selectedTheme + "; overlay beat pulse disabled."
                 } else if (djOverlay.visible && djOverlay.window.liveBridge.status === "Tracking" && !djOverlay.window.overlayCaptureEvidenceStale && djOverlay.window.captureMonitorBridge && djOverlay.window.captureMonitorBridge.status === "Monitoring" && isFinite(Number(djOverlay.window.liveBridge.tempo)) && Number(djOverlay.window.liveBridge.tempo) > 0) {
@@ -91,15 +94,14 @@ Window {
         }
         Connections {
             target: djOverlay.window.liveBridge
+            ignoreUnknownSignals: true
             function onChanged() {
                 const bpm = Number(djOverlay.window.liveBridge.tempo)
                 const tracking = djOverlay.window.liveBridge.status === "Tracking" && !djOverlay.window.overlayCaptureEvidenceStale && djOverlay.window.captureMonitorBridge && djOverlay.window.captureMonitorBridge.status === "Monitoring" && isFinite(bpm) && bpm > 0
                 if (tracking && (!djOverlay.window.themePreferencesBridge || !djOverlay.window.themePreferencesBridge.reduceMotion))
                     beatPulse.restart()
                 else {
-                    beatPulse.stop()
-                    pulseFade.stop()
-                    overlaySurface.pulseOpacity = 0.0
+                    beatPulse.stop(); pulseFade.stop(); overlaySurface.pulseOpacity = 0.0
                     djOverlay.window.overlayPulseAnnouncement = "Beat pulse paused until fresh Monitoring capture and valid BPM are available."
                 }
             }
@@ -112,9 +114,7 @@ Window {
                 if (tracking && (!djOverlay.window.themePreferencesBridge || !djOverlay.window.themePreferencesBridge.reduceMotion))
                     beatPulse.restart()
                 else {
-                    beatPulse.stop()
-                    pulseFade.stop()
-                    overlaySurface.pulseOpacity = 0.0
+                    beatPulse.stop(); pulseFade.stop(); overlaySurface.pulseOpacity = 0.0
                     djOverlay.window.overlayPulseAnnouncement = "Beat pulse paused while capture monitoring is unavailable or reacquiring."
                 }
             }
@@ -123,9 +123,7 @@ Window {
             target: djOverlay
             function onVisibleChanged() {
                 if (!djOverlay.visible) {
-                    beatPulse.stop()
-                    pulseFade.stop()
-                    overlaySurface.pulseOpacity = 0.0
+                    beatPulse.stop(); pulseFade.stop(); overlaySurface.pulseOpacity = 0.0
                     djOverlay.window.overlayPulseAnnouncement = "Beat pulse cleared while the overlay is hidden."
                 } else if (djOverlay.window.themePreferencesBridge && djOverlay.window.themePreferencesBridge.reduceMotion) {
                     djOverlay.window.overlayPulseAnnouncement = "Overlay restored; beat pulse remains disabled because reduced motion is enabled."
@@ -145,6 +143,8 @@ Window {
                     djOverlay.window.overlayPulseAnnouncement = "Beat pulse status focused; " + (beatPulse.running ? "pulse is active." : "pulse is idle.")
             }
         }
+
+        // Drag-to-move anywhere on the overlay surface
         MouseArea {
             anchors.fill: parent
             property bool fallbackMove: false
@@ -162,16 +162,19 @@ Window {
                 lastGlobal = current
             }
         }
+
         ColumnLayout {
             objectName: "overlayLiveEvidenceGroup"
             anchors.fill: parent
-            anchors.margins: 12
-            anchors.topMargin: 11
-            spacing: 5
+            anchors.margins: djOverlay.compactOverlay ? 11 : 14
+            anchors.topMargin: djOverlay.compactOverlay ? 10 : 12
+            spacing: djOverlay.compactOverlay ? 5 : 6
             Accessible.name: "Overlay live evidence; Ctrl+Alt+Shift+B focuses beat pulse status"
             Accessible.role: Accessible.Grouping
-            Accessible.description: "Capture-only DJ overlay: current live status, tempo, harmony, beat-pulse period, capture state, and recovery action. Live tempo, key, and chord estimates are provisional evidence, not calibrated certainty. Track and deck metadata are unavailable without an explicitly configured DJ-app integration. The selected output may also include system notifications and other routed audio; selecting one endpoint does not capture every device or bypassed audio path. Combined output may contain overlapping decks, so tempo, key, and chord evidence can be ambiguous. Ctrl+Alt+Shift+B focuses the beat pulse status." + (djOverlay.window.overlayCaptureEvidenceStale ? " Previously displayed evidence is stale until fresh capture arrives." : "")
+            Accessible.description: "Capture-only DJ overlay: current live status, tempo, harmony, beat-pulse period, capture state, and recovery action. Live tempo, key, and chord estimates are provisional evidence, not calibrated certainty. Track and deck metadata are unavailable without an explicitly configured DJ-app integration. Ctrl+Alt+Shift+B focuses the beat pulse status." + (djOverlay.window.overlayCaptureEvidenceStale ? " Previously displayed evidence is stale until fresh capture arrives." : "")
             ToolTip.text: "Overlay live evidence and capture recovery"
+
+            // Row 1: Top status bar matching overlay-context.png (LIVE · AUDIO on left, uncertainty + × on right)
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -184,24 +187,39 @@ Window {
                     Layout.alignment: Qt.AlignVCenter
                 }
                 Label {
-                    text: "Beatglass · " + djOverlay.window.liveBridge.status
-                    color: djOverlay.window.activeFg
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
+                    text: (djOverlay.window.liveBridge.status === "Tracking" ? "LIVE \u00b7 SYSTEM AUDIO" : ("BEATGLASS \u00b7 " + djOverlay.window.liveBridge.status.toUpperCase()))
+                    color: djOverlay.window.activeMuted
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 1.1
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     Accessible.name: "Beatglass status: " + text
                     Accessible.role: Accessible.StaticText
                     Accessible.description: text
                 }
+                Label {
+                    text: {
+                        if (djOverlay.window.overlayCaptureEvidenceStale) return "STALE"
+                        if (djOverlay.window.liveBridge.status !== "Tracking") return djOverlay.window.liveBridge.status.toUpperCase()
+                        const u = djOverlay.window.liveBridge.harmonyUncertainty !== undefined ? djOverlay.window.liveBridge.harmonyUncertainty : "provisional"
+                        return u.toUpperCase()
+                    }
+                    color: djOverlay.window.overlayCaptureEvidenceStale ? djOverlay.window.v2Tokens.warning
+                         : (djOverlay.window.liveBridge.harmonyUncertainty === "confident" ? djOverlay.window.activeAccent
+                         : (djOverlay.window.liveBridge.harmonyUncertainty === "ambiguous" ? djOverlay.window.activeGold : djOverlay.window.activeMuted))
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 1.1
+                }
                 Button {
                     id: hideOverlay
-                    text: "×"
+                    text: "\u00d7"
                     objectName: "hideOverlay"
-                    implicitWidth: 24
-                    implicitHeight: 24
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
+                    implicitWidth: 22
+                    implicitHeight: 22
+                    Layout.preferredWidth: 22
+                    Layout.preferredHeight: 22
                     padding: 0
                     Accessible.name: "Hide overlay"
                     Accessible.role: Accessible.Button
@@ -210,15 +228,15 @@ Window {
                     visible: djOverlay.window.overlayBridge && !djOverlay.window.overlayBridge.clickThrough
                     contentItem: Text {
                         text: hideOverlay.text
-                        color: hideOverlay.hovered ? djOverlay.window.activeAccentText : djOverlay.window.activeFg
-                        font.pixelSize: 15
+                        color: hideOverlay.hovered ? djOverlay.window.activeAccentText : djOverlay.window.activeMuted
+                        font.pixelSize: 14
                         font.bold: true
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        radius: 6
-                        color: hideOverlay.hovered ? djOverlay.window.activeAccent : djOverlay.window.activeSurfaceRaised
+                        radius: 5
+                        color: hideOverlay.hovered ? djOverlay.window.activeAccent : "transparent"
                         border.color: hideOverlay.activeFocus ? djOverlay.window.activeAccent : djOverlay.window.activeBorder
                         border.width: hideOverlay.activeFocus ? 2 : 1
                     }
@@ -230,130 +248,319 @@ Window {
                     function clicked() { hideOverlay.clicked() }
                 }
             }
+
+            // Stale or escape banner only when active
             Label {
                 text: "Live evidence stale until fresh capture arrives"
                 objectName: "overlayStaleEvidenceBanner"
                 visible: djOverlay.window.overlayCaptureEvidenceStale
                 color: djOverlay.window.v2Tokens.warning
-                font.pixelSize: 11
+                font.pixelSize: 10
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
+                Layout.fillWidth: true
                 Accessible.name: "Live evidence stale"
                 Accessible.role: Accessible.StaticText
-                Accessible.description: "Previously displayed tempo, key, and chord values are stale until fresh capture arrives."
-                ToolTip.text: "Previously displayed live estimates are stale until fresh capture arrives"
-                Layout.fillWidth: true
-            }
-            Label {
-                text: "Capture-only · " + (djOverlay.window.captureMonitorBridge ? djOverlay.window.captureMonitorBridge.status : "unavailable") + " · combined output; track/deck metadata unavailable"
-                objectName: "overlayCaptureScope"
-                color: djOverlay.window.activeMuted
-                font.pixelSize: 11
-                elide: Text.ElideRight
-                Accessible.name: "Capture-only overlay scope"
-                Accessible.role: Accessible.StaticText
-                Accessible.description: "This overlay analyzes the selected output mix; capture lifecycle is " + (djOverlay.window.captureMonitorBridge ? djOverlay.window.captureMonitorBridge.status : "unavailable") + ". It does not provide track or deck metadata without an explicitly configured DJ-app integration."
-                ToolTip.text: "The overlay analyzes selected output audio; current capture state: " + (djOverlay.window.captureMonitorBridge ? djOverlay.window.captureMonitorBridge.status : "unavailable")
-                Layout.fillWidth: true
             }
             Label {
                 objectName: "overlayEscapeHint"
                 visible: djOverlay.window.overlayBridge && djOverlay.window.overlayBridge.clickThrough
                 text: "Press Escape to unlock overlay controls"
                 color: djOverlay.window.activeAccent
-                font.pixelSize: 11
+                font.pixelSize: 10
+                Layout.fillWidth: true
                 Accessible.name: "Overlay recovery hint"
                 Accessible.role: Accessible.StaticText
                 ToolTip.text: "Press Escape to restore overlay keyboard and pointer controls"
-                Accessible.description: text
-                Layout.fillWidth: true
             }
+
+            // Row 2: Big three-column BPM / KEY / CHORD readout matching overlay-context.png
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: djOverlay.compactOverlay ? 2 : 2
+                columns: 3
+                columnSpacing: 14
+
+                // Column 1: BPM
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 2
+                    Label {
+                        objectName: "overlayTempo"
+                        text: {
+                            const t = djOverlay.window.liveBridge.tempo
+                            if (!t || t === "\u2014") return "\u2014"
+                            const n = Number(t)
+                            return isFinite(n) && n > 0 ? Math.round(n).toString() : t
+                        }
+                        color: djOverlay.window.activeFg
+                        font.pixelSize: djOverlay.compactOverlay ? 28 : 34
+                        font.bold: true
+                        Accessible.name: "Overlay tempo: BPM " + djOverlay.window.liveBridge.tempo
+                        Accessible.role: Accessible.StaticText
+                        ToolTip.text: "Current live tempo estimate"
+                    }
+                    RowLayout {
+                        spacing: 6
+                        Label {
+                            text: "BPM"
+                            color: djOverlay.window.activeMuted
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.0
+                        }
+                        // 4-step beat phase bar
+                        Row {
+                            spacing: 3
+                            visible: djOverlay.window.liveBridge.status === "Tracking"
+                            Repeater {
+                                model: 4
+                                delegate: Rectangle {
+                                    required property int index
+                                    readonly property double phase: djOverlay.window.liveBridge.beatPhase !== undefined ? djOverlay.window.liveBridge.beatPhase : 0
+                                    readonly property bool activeStep: Math.floor(phase * 4) === index
+                                    width: 6
+                                    height: 3
+                                    radius: 1.5
+                                    color: activeStep ? djOverlay.window.activeAccent : djOverlay.window.activeBorder
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Column 2: KEY + Camelot
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 2
+                    Label {
+                        objectName: "overlayHarmony"
+                        text: djOverlay.window.liveBridge.shortKey !== undefined && djOverlay.window.liveBridge.shortKey !== ""
+                            ? djOverlay.window.liveBridge.shortKey
+                            : djOverlay.window.liveBridge.key
+                        color: djOverlay.window.activeCyan
+                        font.pixelSize: djOverlay.compactOverlay ? 28 : 34
+                        font.bold: true
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                        Accessible.name: "Overlay harmony: Key " + djOverlay.window.liveBridge.key + " Chord " + djOverlay.window.liveBridge.chord
+                        Accessible.role: Accessible.StaticText
+                        ToolTip.text: "Current live key and chord estimate"
+                    }
+                    Label {
+                        text: {
+                            const cam = djOverlay.window.liveBridge.camelot !== undefined ? djOverlay.window.liveBridge.camelot : ""
+                            const alt = djOverlay.window.liveBridge.alternativeKey !== undefined ? djOverlay.window.liveBridge.alternativeKey : ""
+                            if (cam !== "" && alt !== "") return "KEY \u00b7 " + cam + " \u00b7 ALT " + alt.split(" ")[0]
+                            if (cam !== "") return "KEY \u00b7 " + cam
+                            return "KEY"
+                        }
+                        color: djOverlay.window.activeMuted
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+
+                // Column 3: CURRENT CHORD
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 2
+                    Label {
+                        objectName: "overlayChord"
+                        text: djOverlay.window.liveBridge.chord
+                        color: djOverlay.window.activePink
+                        font.pixelSize: djOverlay.compactOverlay ? 28 : 34
+                        font.bold: true
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                        Accessible.name: "Overlay current chord: " + text
+                        Accessible.role: Accessible.StaticText
+                    }
+                    Label {
+                        text: "CHORD"
+                        color: djOverlay.window.activeMuted
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.letterSpacing: 1.0
+                    }
+                }
+            }
+
+            // Row 3: Glowing Audio View (Waveform / FFT) matching overlay-context.png
+            ColumnLayout {
+                visible: !djOverlay.compactOverlay
+                Layout.fillWidth: true
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: "Audio view"
+                        color: djOverlay.window.activeFg
+                        font.pixelSize: 12
+                        font.bold: true
+                    }
+                    Label {
+                        text: "\u00b7 live output"
+                        color: djOverlay.window.activeMuted
+                        font.pixelSize: 11
+                        Layout.fillWidth: true
+                    }
+                    Row {
+                        spacing: 4
+                        Button {
+                            text: "Waveform"
+                            implicitHeight: 24
+                            leftPadding: 10; rightPadding: 10
+                            onClicked: djOverlay.overlayAudioMode = "waveform"
+                            contentItem: Text {
+                                text: parent.text
+                                color: djOverlay.overlayAudioMode === "waveform" ? djOverlay.window.activeAccentText : djOverlay.window.activeMuted
+                                font.pixelSize: 11
+                                font.bold: djOverlay.overlayAudioMode === "waveform"
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 5
+                                color: djOverlay.overlayAudioMode === "waveform" ? djOverlay.window.activeAccent : djOverlay.window.activeSurfaceRaised
+                                border.color: djOverlay.overlayAudioMode === "waveform" ? djOverlay.window.activeAccent : djOverlay.window.activeBorder
+                                border.width: 1
+                            }
+                        }
+                        Button {
+                            text: "FFT"
+                            implicitHeight: 24
+                            leftPadding: 10; rightPadding: 10
+                            onClicked: djOverlay.overlayAudioMode = "spectrum"
+                            contentItem: Text {
+                                text: parent.text
+                                color: djOverlay.overlayAudioMode === "spectrum" ? djOverlay.window.activeAccentText : djOverlay.window.activeMuted
+                                font.pixelSize: 11
+                                font.bold: djOverlay.overlayAudioMode === "spectrum"
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 5
+                                color: djOverlay.overlayAudioMode === "spectrum" ? djOverlay.window.activeAccent : djOverlay.window.activeSurfaceRaised
+                                border.color: djOverlay.overlayAudioMode === "spectrum" ? djOverlay.window.activeAccent : djOverlay.window.activeBorder
+                                border.width: 1
+                            }
+                        }
+                    }
+                }
+
+                GlowingAudioView {
+                    window: djOverlay.window
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 62
+                    compact: true
+                    interactive: false
+                    viewMode: djOverlay.overlayAudioMode
+                    waveformData: djOverlay.window.visualizationPresentationBridge ? djOverlay.window.visualizationPresentationBridge.waveform : []
+                    spectrumData: djOverlay.window.visualizationPresentationBridge ? djOverlay.window.visualizationPresentationBridge.spectrum : []
+                    playheadPosition: djOverlay.window.liveBridge.status === "Tracking" ? 0.5 : -1
+                    emptyText: djOverlay.window.liveBridge.status === "Tracking" ? "Listening for audio waveform…" : "Start monitoring to view live audio"
+                }
+            }
+
+            // Row 4: Recent chord trail (Am › F › C › G) matching overlay-context.png
             Rectangle {
                 Layout.fillWidth: true
                 height: 1
                 color: djOverlay.window.activeBorder
                 opacity: 0.65
             }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Repeater {
+                    model: {
+                        const list = djOverlay.window.liveBridge.recentChords !== undefined ? djOverlay.window.liveBridge.recentChords : []
+                        return list.length > 5 ? list.slice(list.length - 5) : list
+                    }
+                    delegate: RowLayout {
+                        required property int index
+                        required property var modelData
+                        spacing: 8
+                        Label {
+                            visible: index > 0
+                            text: "\u203a"
+                            color: djOverlay.window.activeMuted
+                            font.pixelSize: 13
+                        }
+                        Label {
+                            text: modelData.label
+                            color: modelData.current ? djOverlay.window.activeAccent : djOverlay.window.activeFg
+                            font.pixelSize: 13
+                            font.bold: modelData.current
+                            opacity: modelData.current ? 1.0 : 0.72
+                        }
+                    }
+                }
+                Label {
+                    visible: djOverlay.window.liveBridge.recentChords === undefined || djOverlay.window.liveBridge.recentChords.length === 0
+                    text: "Track info unavailable \u00b7 combined output"
+                    objectName: "overlayCaptureScope"
+                    color: djOverlay.window.activeMuted
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "overlayRetryCapture"
+                    visible: djOverlay.window.captureMonitorBridge && djOverlay.window.captureMonitorBridge.status === "Error" && djOverlay.window.captureMonitorBridge.start
+                    text: "Retry"
+                    implicitHeight: 24
+                    Accessible.name: "Retry overlay capture"
+                    Accessible.role: Accessible.Button
+                    onClicked: if (djOverlay.window.captureMonitorBridge) djOverlay.window.captureMonitorBridge.start()
+                }
+            }
+
+            // Row 5: Clean monitor/status footer matching overlay-context.png
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
                 Label {
-                    text: "BPM " + djOverlay.window.liveBridge.tempo
-                    objectName: "overlayTempo"
-                    color: djOverlay.window.activeFg
-                    font.pixelSize: 26
-                    font.bold: true
-                    Accessible.name: "Overlay tempo: " + text
-                    Accessible.role: Accessible.StaticText
-                    Accessible.description: text + ". " + (djOverlay.window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : djOverlay.window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
-                    ToolTip.text: "Current live tempo estimate; " + (djOverlay.window.overlayCaptureEvidenceStale ? "stale until fresh capture" : djOverlay.window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-                }
-                Item { Layout.fillWidth: true }
-                Label {
-                    text: "Key " + djOverlay.window.liveBridge.key + "  ·  Chord " + djOverlay.window.liveBridge.chord
-                    objectName: "overlayHarmony"
-                    color: djOverlay.window.activeAccent
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    Layout.alignment: Qt.AlignVCenter
-                    Accessible.name: "Overlay harmony: " + text
-                    Accessible.role: Accessible.StaticText
-                    Accessible.description: text + ". " + (djOverlay.window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : djOverlay.window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
-                    ToolTip.text: "Current live key and chord estimate; " + (djOverlay.window.overlayCaptureEvidenceStale ? "stale until fresh capture" : djOverlay.window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-                }
-            }
-            Label {
-                id: overlayPulseStatus
-                text: "Beat pulse " + (beatPulse.running ? "active · " + beatPulse.interval + " ms · " + ((djOverlay.window.selectedTheme === "Light" || djOverlay.window.selectedTheme === "Yellow") ? "darkening" : "lightening") : (djOverlay.window.overlayCaptureEvidenceStale ? "idle · stale" : "idle") + " · " + (djOverlay.window.captureMonitorBridge ? djOverlay.window.captureMonitorBridge.status : "capture unavailable") + (djOverlay.window.themePreferencesBridge && djOverlay.window.themePreferencesBridge.reduceMotion ? " · reduced" : ""))
-                objectName: "overlayPulseStatus"
-                color: djOverlay.window.activeMuted
-                font.pixelSize: 11
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-                activeFocusOnTab: true
-                padding: 2
-                background: Rectangle { color: "transparent"; border.width: overlayPulseStatus.activeFocus ? 2 : 0; border.color: djOverlay.window.activeAccent; radius: 4 }
-                Accessible.name: "Overlay beat pulse status"
-                Accessible.role: Accessible.StaticText
-                Accessible.focusable: true
-                Accessible.description: "Beat-synchronized visual metronome status; " + djOverlay.window.overlayPulseAnnouncement + " " + (beatPulse.running ? "Active for valid live BPM with a " + beatPulse.interval + " millisecond period and " + ((djOverlay.window.selectedTheme === "Light" || djOverlay.window.selectedTheme === "Yellow") ? "darkening" : "lightening") + " contrast" : "Idle until a Monitoring capture bridge, valid live BPM, and full motion are available") + ". Keyboard shortcut Ctrl+Alt+Shift+B focuses this status."
-                ToolTip.text: "Beat-synchronized visual pulse status; Ctrl+Alt+Shift+B focuses this status"
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Label {
                     id: overlayCaptureStatus
-                    text: djOverlay.window.captureMonitorBridge ? (djOverlay.window.captureMonitorBridge.status === "Error" ? "Capture error — retry monitoring" : "Capture " + djOverlay.window.captureMonitorBridge.status) : "Capture unavailable"
-                    color: djOverlay.window.captureMonitorBridge && djOverlay.window.captureMonitorBridge.status === "Error" ? "#fca5a5" : djOverlay.window.activeMuted
-                    font.pixelSize: 11
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
                     objectName: "overlayCaptureStatus"
+                    text: "MONITOR  Combined system mix"
+                    color: djOverlay.window.activeMuted
+                    font.pixelSize: 10
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
                     Accessible.name: "Overlay capture status"
                     Accessible.role: Accessible.StaticText
-                    Accessible.description: text + ". " + (djOverlay.window.overlayCaptureEvidenceStale ? "Previously displayed evidence is stale until fresh capture arrives." : djOverlay.window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
-                    ToolTip.visible: false
                     ToolTip.text: "Current output capture status"
+                }
+                Label {
+                    id: overlayPulseStatus
+                    objectName: "overlayPulseStatus"
+                    activeFocusOnTab: true
+                    text: djOverlay.window.overlayBridge && djOverlay.window.overlayBridge.clickThrough
+                        ? "Click-through enabled"
+                        : (beatPulse.running ? ("Pulse " + beatPulse.interval + " ms") : (djOverlay.window.captureMonitorBridge ? djOverlay.window.captureMonitorBridge.status : "Idle"))
+                    color: djOverlay.window.activeFg
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    Accessible.name: "Overlay beat pulse status"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.focusable: true
+                    Accessible.description: "Beat-synchronized visual metronome status; " + djOverlay.window.overlayPulseAnnouncement
+                    ToolTip.text: "Beat-synchronized visual pulse status; Ctrl+Alt+Shift+B focuses this status"
                 }
                 Item {
                     objectName: "captureStatus"
                     visible: false
                     readonly property string text: overlayCaptureStatus.text
-                    Accessible.name: "Capture monitor status"
-                    Accessible.role: Accessible.StaticText
-                    Accessible.description: "Current output capture monitoring status."
-                }
-                Button {
-                    objectName: "overlayRetryCapture"
-                    visible: djOverlay.window.captureMonitorBridge && djOverlay.window.captureMonitorBridge.status === "Error" && djOverlay.window.captureMonitorBridge.start
-                    text: "Retry capture"
-                    ToolTip.visible: false
-                    ToolTip.text: "Retry monitoring the selected output source"
-                    Accessible.name: "Retry overlay capture"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Retry monitoring the selected output source; " + (djOverlay.window.overlayCaptureEvidenceStale ? "previous evidence is stale until fresh capture arrives." : djOverlay.window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-                    onClicked: if (djOverlay.window.captureMonitorBridge) djOverlay.window.captureMonitorBridge.start()
                 }
             }
         }
