@@ -14,6 +14,15 @@ The capture callback may only copy into preallocated bounded storage and record 
 
 Every implementing agent writes and runs meaningful unit tests alongside its work, runs relevant existing tests, and reports exact commands and results. Every bug fix requires a regression test or an appropriate integration/native scenario. Use CTest and pinned Catch2 v3 for shared C++ tests; keep CI passing on Linux, macOS and Windows. Record unrun checks honestly. Native qualification on actual Linux, Windows and macOS machines, including real desktop UI, audio and overlay scenarios, is required by issue #1; headless or CI results do not replace it. Record build identity, environment, evidence and limitations. Do not claim completion until all issue gates have been met.
 
+## Desktop UI and visual debugging
+
+When developing or debugging `beatglass-desktop` QML styling, layouts, themes, icons, overlay rendering, or startup/transition behavior, capture rendered windows directly with the built-in screenshot CLI flags and visually inspect the resulting `.png` files:
+
+- `--screenshot [<path>] [<MM:SS.F>]` captures the rendered main window only (`.png` only; defaults to a timestamped file in a writable shell working directory or the OS `Pictures/Screenshots` fallback).
+- `--screenshot-overlay [<path>] [<MM:SS.F>]` auto-shows and captures the standalone `djOverlay` window only when requested (`.png` only).
+- Repeat flags in one invocation for multi-shot timing or flicker debugging (for example `--screenshot /tmp/main-0s.png 00:00.00 --screenshot /tmp/main-1s.png 00:01.00`, or combine `--screenshot` and `--screenshot-overlay` at the same timestamp into distinct files). Duplicate normalized output paths (within or across flags) and duplicate timestamps targeting the same window fail fast before rendering.
+- Keep temporary debug screenshots outside the repository tree (such as `/tmp` or scratch directories) so the working tree stays clean.
+
 ## API documentation
 
 Document every new or changed C++ header and its relevant declarations with Hawkmoth-compatible comments. Describe actual ownership, threading, timing, error behavior and provisional status where applicable; update the API reference and run the warnings-as-errors documentation build described in README.md. Coordinate shared-header comments and contracts with the integration owner.

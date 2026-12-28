@@ -1,8 +1,47 @@
 #include "platform/audio_backends.hpp"
 #include "beatglass/capture/linux_playback.hpp"
+#include <cstdlib>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 namespace beatglass::platform {
 namespace {
+using Kind = beatglass::linux_audio::PlaybackBackendKind;
+
+std::optional<Kind> explicit_env_backend() {
+  if (const char* env = std::getenv("BEATGLASS_AUDIO_BACKEND"); env && *env) {
+    if (const auto parsed = beatglass::linux_audio::parse_backend_name(env);
+        parsed && *parsed != Kind::auto_select) {
+      if (beatglass::linux_audio::make_playback_backend(*parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+struct DeviceSnapshot {
+  std::optional<Kind> filter;
+  std::vector<beatglass::linux_audio::PlaybackDevice> devices;
+};
+
+std::mutex g_snapshot_mutex;
+DeviceSnapshot g_last_snapshot;
+bool g_has_snapshot = false;
+
+std::vector<beatglass::linux_audio::PlaybackDevice> refresh_linux_devices() {
+  const auto filter = explicit_env_backend();
+  auto devices = beatglass::linux_audio::enumerate_linux_playback_devices(Kind::auto_select);
+  {
+    std::lock_guard<std::mutex> lock(g_snapshot_mutex);
+    g_last_snapshot.filter = filter;
+    g_last_snapshot.devices = devices;
+    g_has_snapshot = true;
+  }
+  return devices;
+}
+
 class LinuxPlaybackDriver final : public PlaybackDriver {
 public:
   ~LinuxPlaybackDriver() override { close(); }
@@ -16,25 +55,54 @@ public:
   bool open(int device_id, std::uint32_t rate, std::uint16_t channels,
             std::size_t max_samples, std::string& error) override {
     close();
-    using Kind = beatglass::linux_audio::PlaybackBackendKind;
     std::string native_id;
-    std::vector<Kind> candidates = {Kind::pipewire, Kind::pulseaudio, Kind::alsa};
+    std::vector<Kind> candidates;
 
     if (device_id >= 0) {
-      const auto devices = beatglass::linux_audio::enumerate_linux_playback_devices();
+      const auto current_filter = explicit_env_backend();
+      std::optional<beatglass::linux_audio::PlaybackDevice> expected;
+      {
+        std::lock_guard<std::mutex> lock(g_snapshot_mutex);
+        if (g_has_snapshot && g_last_snapshot.filter == current_filter) {
+          for (const auto& dev : g_last_snapshot.devices) {
+            if (dev.id == device_id) {
+              expected = dev;
+              break;
+            }
+          }
+        }
+      }
+
+      const auto live_devices =
+          beatglass::linux_audio::enumerate_linux_playback_devices(Kind::auto_select);
       bool found = false;
-      for (const auto& dev : devices) {
-        if (dev.id == device_id) {
-          native_id = dev.native_id;
-          candidates = {dev.backend};
-          found = true;
-          break;
+      if (expected) {
+        for (const auto& dev : live_devices) {
+          if (dev.backend == expected->backend && dev.native_id == expected->native_id) {
+            native_id = dev.native_id;
+            candidates = {dev.backend};
+            found = true;
+            break;
+          }
+        }
+      } else {
+        for (const auto& dev : live_devices) {
+          if (dev.id == device_id) {
+            native_id = dev.native_id;
+            candidates = {dev.backend};
+            found = true;
+            break;
+          }
         }
       }
       if (!found) {
         error = "Selected Linux playback device is no longer available";
         return false;
       }
+    } else if (const auto preferred = explicit_env_backend()) {
+      candidates = {*preferred};
+    } else {
+      candidates = beatglass::linux_audio::available_playback_backends();
     }
 
     std::string last_error;
@@ -77,7 +145,7 @@ private:
 
 std::vector<PlaybackDeviceInfo> enumerate_playback_devices() {
   std::vector<PlaybackDeviceInfo> out;
-  const auto devices = beatglass::linux_audio::enumerate_linux_playback_devices();
+  const auto devices = refresh_linux_devices();
   out.reserve(devices.size());
   for (const auto& dev : devices) {
     out.push_back(PlaybackDeviceInfo{

@@ -15,37 +15,51 @@ Desktop orchestration is separated from OS-specific drivers so `src/desktop/main
 
 ## Native Linux host verification (2026-12-28)
 
-- **Build / source identity:** branch `feat/linux-parity-pipewire-playback-overlay` (base commit `4a0f4707` plus platform/overlay/bridge fixes on this branch).
+- **Build / source identity:** branch `feat/linux-parity-pipewire-playback-overlay` (integrated commit `993fb9f8` plus final Linux playback/doc follow-up on this branch).
 - **Host environment:** `manjaro-twopal` (Manjaro Linux, kernel `6.18.68-1-MANJARO` x86_64, GCC `16.2.1` / Clang `23.1.7`, Qt `6.12.1`, PipeWire `1.6.12`, PulseAudio `17.0`, ALSA `1.2.16.1`, `libsndfile 1.2.2`, `LayerShellQt 6.8.4`, `xcb-shape`, KWin Wayland `6.8.4`, dual displays `HDMI-A-1` + `DP-1`).
 - **Evidence retention boundary:** temporary test/qualification outputs were generated in out-of-tree `/tmp/` build directories and are **not** committed as retained evidence bundles in the repository; they serve as development verification evidence only and do not close the issue #1 native exit gate under [docs/platform-qualification-status.md](platform-qualification-status.md).
 
 ### Exact commands and observed results
 
-1. **Out-of-tree desktop & Linux platform build:**
+1. **Out-of-tree desktop & Linux platform builds (`slice-linux` CI flags and full desktop + analysis build):**
    ```sh
-   cmake -S . -B /tmp/bg-platform-fixer-build -G Ninja -DBUILD_TESTING=ON \
+   cmake -S . -B /tmp/bg-ci-check-build -G Ninja -DBUILD_TESTING=ON \
+     -DBEATGLASS_BUILD_SLICE=ON -DBEATGLASS_BUILD_DESKTOP=ON -DBEATGLASS_BUILD_PIPEWIRE=ON
+   cmake --build /tmp/bg-ci-check-build -j$(nproc)
+   cmake -S . -B /tmp/beatglass-qual-build -G Ninja -DBUILD_TESTING=ON \
      -DBEATGLASS_BUILD_SLICE=ON -DBEATGLASS_BUILD_DESKTOP=ON \
      -DBEATGLASS_BUILD_LIBRARY_PROTOTYPE=ON -DBEATGLASS_BUILD_DESKTOP_ANALYSIS=ON \
      -DBEATGLASS_BUILD_PIPEWIRE=ON
-   cmake --build /tmp/bg-platform-fixer-build --target beatglass-desktop linux_dj_bridge_tests linux_overlay_tests linux_playback_tests -j 4
+   cmake --build /tmp/beatglass-qual-build -j$(nproc)
    ```
-   Built cleanly on Linux (`beatglass-desktop`, `linux_dj_bridge_tests`, `linux_overlay_tests`, `linux_playback_tests`).
-2. **Offscreen unit tests (`ctest`):**
+   Both configurations built cleanly on Linux (`beatglass-desktop`, `beatglass-cli`, `pipewire_tests`, `linux_playback_tests`, `linux_dj_bridge_tests`, `linux_overlay_tests`, `screenshot_cli_tests`, `linux_pipewire_live_qual`, `theme_preferences_tests`, `live_presentation_tests`, `metadata_tests`); explicit `-DBEATGLASS_BUILD_PIPEWIRE=OFF` also verified PipeWire opt-out on Linux.
+2. **Offscreen unit & contract tests (`ctest`):**
    ```sh
-   ctest --test-dir /tmp/bg-platform-fixer-build -R '^(linux_dj_bridge|linux_overlay_controller|linux_playback_tests)$' --output-on-failure
+   ctest --test-dir /tmp/beatglass-qual-build --output-on-failure \
+     -R 'pipewire|linux_playback|linux_dj_bridge|linux_overlay_controller|screenshot_cli|theme_preferences|live_presentation|metadata_worker|api_header_inventory|api_docs'
    ```
-   **3/3 passed** (`linux_playback_tests`, `linux_dj_bridge` 6/6 including live-block BPM delivery, mid-stream endpoint switch, and retry-backoff error preservation, `linux_overlay_controller` 9 passed / 1 skipped offscreen).
-3. **Native KDE Plasma Wayland overlay lifecycle (`QT_QPA_PLATFORM=wayland`):**
+   **33/33 passed** on both `/tmp/beatglass-qual-build` and `/tmp/bg-ci-check-build` (`linux_playback.*` 6/6, `pipewire_tests`, PipeWire Python contracts, `linux_dj_bridge` 6/6, `linux_overlay_controller` 9 passed / 1 skipped offscreen, `screenshot_cli` 12/12, `theme_preferences`, `live_presentation`, `metadata_worker`, `api_header_inventory`, `api_docs_build_contract`).
+3. **Native KDE Plasma Wayland overlay & screenshot CLI runs (`QT_QPA_PLATFORM=wayland`):**
    ```sh
-   QT_QPA_PLATFORM=wayland /tmp/bg-platform-fixer-build/linux_overlay_tests
-   WAYLAND_DEBUG=1 QT_QPA_PLATFORM=wayland /tmp/bg-platform-fixer-build/linux_overlay_tests realNativeWaylandLifecycleWhenAvailable
+   QT_QPA_PLATFORM=wayland /tmp/beatglass-qual-build/linux_overlay_tests
+   QT_QPA_PLATFORM=wayland /tmp/beatglass-qual-build/screenshot_cli_tests
+   QT_QPA_PLATFORM=wayland /tmp/beatglass-qual-build/beatglass-desktop \
+     --screenshot /tmp/final-main-0s.png 00:00.00 \
+     --screenshot /tmp/final-main-1s.png 00:01.00 \
+     --screenshot-overlay /tmp/final-overlay-0s.png 00:00.00
    ```
-   **10/10 passed, 0 failed, 0 skipped**: verified live `zwlr_layer_shell_v1` `LayerOverlay` creation on KWin, `moveToScreen()` rebinding `zwlr_layer_surface_v1` across `wl_output`s with zero `screensChanged()` recursion, `setClickThrough(true)`/`false` (`wl_surface.set_input_region` empty region and `nil`), automatic click-through unlock on both `control.showMinimized()` (`!isExposed()`) and `control.hide()`, and `control_` destruction click-through safety.
-   `QT_QPA_PLATFORM=xcb /tmp/bg-platform-fixer-build/linux_overlay_tests` also passed (**9 passed, 0 failed, 1 skipped** Wayland-only case under XWayland; not a substitute for a native X11 window-manager session).
-4. **Live PipeWire + PulseAudio + ALSA + hotplug run (base commit `4a0f4707`, `tests/linux/pipewire_live_qualification.cpp`):**
+   - `linux_overlay_tests`: **10/10 passed, 0 failed, 0 skipped**: verified live `zwlr_layer_shell_v1` `LayerOverlay` creation on KWin, `moveToScreen()` rebinding `zwlr_layer_surface_v1` across `wl_output`s with zero `screensChanged()` recursion, `setClickThrough(true)`/`false` (`wl_surface.set_input_region` empty region and `nil`), automatic click-through unlock on both `control.showMinimized()` (`!isExposed()`) and `control.hide()`, and `control_` destruction click-through safety.
+   - `screenshot_cli_tests`: **12/12 passed, 0 failed, 0 skipped** on live KDE Plasma Wayland.
+   - Multi-shot `--screenshot` + `--screenshot-overlay`: exited `0` with zero QML warnings/errors on stderr; `0s` and `1s` main-window captures were bit-identical (zero startup flicker), and standalone overlay capture rendered cleanly without clipping.
+   - `QT_QPA_PLATFORM=xcb /tmp/beatglass-qual-build/linux_overlay_tests` also passed (**9 passed, 0 failed, 1 skipped** Wayland-only case under XWayland; not a substitute for a native X11 window-manager session).
+4. **Live PipeWire + PulseAudio + ALSA + hotplug run (`tests/linux/pipewire_live_qualification.cpp`):**
+   ```sh
+   /tmp/beatglass-qual-build/linux_pipewire_live_qual /tmp/bg-final-transitions.json /tmp/bg-final-report.json
+   python3 tests/pipewire/validate_pipewire_transition_evidence.py /tmp/bg-final-transitions.json
+   ```
    - Discovered 4 live hardware sinks and detected the WirePlumber default sink (`alsa_output.pci-0000_0c_00.4.analog-stereo`).
    - Exercised all three native playback backends live (`open`, `write`, `pause`, `resume`, `close`): **PipeWire** (5 devices), **PulseAudio** (5 devices), and **ALSA** (48 devices).
-   - Preliminary 4.48 s PipeWire sink-monitor capture (48 kHz stereo 120 BPM audio): 211 blocks (216,064 frames, 4.4800 s wall vs 4.4800 s audio), 211/211 valid host and graph timestamps, `21.333 ms` mean callback interval, `0.02 ppm` preliminary observed drift, live aubio `121.53 BPM`; live sink unload mid-stream observed `-EPIPE` (`-32`), cleared stale BPM, re-identified by unique `node.name`, and reacquired Epoch 2 (`validate_pipewire_transition_evidence.py`: 41 events passed).
+   - Preliminary 4.46 s PipeWire sink-monitor capture (48 kHz stereo 120 BPM audio): 210 blocks (215,040 frames, 4.4587 s wall vs 4.4587 s audio), 210/210 valid host and graph timestamps, `21.333 ms` mean callback interval, `0.02 ppm` preliminary observed drift, live aubio `121.53 BPM`; live sink unload mid-stream observed `-EPIPE` (`-32`), cleared stale BPM, re-identified by unique `node.name` across serial change (`655 -> 694`), and reacquired Epoch 2 (163 blocks, `121.53 BPM`; `validate_pipewire_transition_evidence.py`: 41 events passed).
 5. **API header coverage & `clang++` syntax checks:**
    ```sh
    python3 docs/api/check_headers.py
@@ -54,7 +68,7 @@ Desktop orchestration is separated from OS-specific drivers so `src/desktop/main
    clang++ -std=c++20 -fsyntax-only -Iinclude -Isrc/desktop src/desktop/platform/windows/capture.cpp
    clang++ -std=c++20 -fsyntax-only -Iinclude -Isrc/desktop src/desktop/platform/macos/endpoints.cpp
    ```
-   All passed, and all 35 headers indexed in `docs/api/desktop.rst` parsed cleanly with `clang++ -x c++ -fsyntax-only -std=c++20 -Iinclude -Isrc/desktop $(pkg-config --cflags Qt6Core)`.
+   All passed, and all **37** headers indexed in `docs/api/desktop.rst` plus all **23** headers indexed in `docs/api/audio.rst` parsed cleanly with `clang++ -x c++ -fsyntax-only -std=c++20`.
 
 ### Unrun checks
 

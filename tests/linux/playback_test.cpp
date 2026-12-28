@@ -247,7 +247,8 @@ TEST_CASE("shared PlatformPlaybackSession rejects unavailable device IDs and inv
 TEST_CASE("BEATGLASS_AUDIO_BACKEND selects matching backend consistently for creation and enumeration") {
   const auto available = beatglass::linux_audio::available_playback_backends();
   for (const auto kind : available) {
-    ScopedEnvVar env("BEATGLASS_AUDIO_BACKEND", beatglass::linux_audio::backend_name(kind));
+    const std::string expected_name = beatglass::linux_audio::backend_name(kind);
+    ScopedEnvVar env("BEATGLASS_AUDIO_BACKEND", expected_name.c_str());
     auto backend = beatglass::linux_audio::make_playback_backend(PlaybackBackendKind::auto_select);
     REQUIRE(backend != nullptr);
     CHECK(backend->kind() == kind);
@@ -259,6 +260,23 @@ TEST_CASE("BEATGLASS_AUDIO_BACKEND selects matching backend consistently for cre
       CHECK(devices[i].backend == kind);
       CHECK_FALSE(devices[i].native_id.empty());
     }
+
+    const auto platform_devices = beatglass::platform::enumerate_playback_devices();
+    REQUIRE(platform_devices.size() == devices.size());
+    for (std::size_t i = 0; i < platform_devices.size(); ++i) {
+      CHECK(platform_devices[i].id == static_cast<int>(i));
+      CHECK(platform_devices[i].backend_label == expected_name);
+    }
+
+    // LinuxPlaybackDriver::open(-1, ...) must honor BEATGLASS_AUDIO_BACKEND instead of falling
+    // back to another backend on invalid open parameters or when opening the default device.
+    auto driver = beatglass::platform::make_playback_driver();
+    REQUIRE(driver != nullptr);
+    std::string err;
+    CHECK_FALSE(driver->open(-1, 0, 2, 1024, err));
+    CHECK(err.find(expected_name) != std::string::npos);
+    CHECK_FALSE(driver->open(999999, 48000, 2, 1024, err));
+    CHECK_FALSE(err.empty());
   }
 }
 
