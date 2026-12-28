@@ -116,7 +116,6 @@ public:
 
   void stop() noexcept override {
     active_.store(false, std::memory_order_release);
-    if (handoff_) handoff_->stop();
     if (loop_ && loop_started_) pw_thread_loop_lock(loop_);
     if (stream_) {
       if (stream_listener_added_) {
@@ -128,7 +127,8 @@ public:
       stream_ = nullptr;
     }
     if (loop_ && loop_started_) pw_thread_loop_unlock(loop_);
-    // Stop the loop before tearing down objects it may still dispatch against.
+    // Stop and join the PipeWire thread loop before stopping/clearing handoff_
+    // so no concurrent RT process() or state_changed() callback can race with teardown.
     if (loop_ && loop_started_) {
       pw_thread_loop_stop(loop_);
       loop_started_ = false;
@@ -138,7 +138,10 @@ public:
     if (loop_) {
       pw_thread_loop_destroy(loop_); loop_ = nullptr; loop_started_ = false;
     }
-    handoff_ = nullptr;
+    if (handoff_) {
+      handoff_->stop();
+      handoff_ = nullptr;
+    }
     if (runtime_acquired_) {
       release_runtime();
       runtime_acquired_ = false;
@@ -157,7 +160,7 @@ private:
     if (id == SPA_PARAM_Format) {
       if (!param) return;
       spa_audio_info_raw negotiated{};
-      const bool valid = spa_format_audio_raw_parse(param, &negotiated) == 0 &&
+      const bool valid = spa_format_audio_raw_parse(param, &negotiated) >= 0 &&
                          negotiated.format == SPA_AUDIO_FORMAT_F32 &&
                          negotiated.rate == owner.sample_rate_ &&
                          negotiated.channels == owner.channels_;
@@ -228,10 +231,9 @@ private:
         host_time = static_cast<std::uint64_t>(pw_clock.now);
         host_time_valid = true;
       }
-      if (pw_clock.rate.denom > 0 && pw_clock.ticks > 0) {
-        source_sample_time = static_cast<double>(pw_clock.ticks);
-        sample_time_valid = true;
-      }
+      sample_time_valid = pw_ticks_to_stream_samples(
+          pw_clock.ticks, pw_clock.rate.num, pw_clock.rate.denom,
+          owner.sample_rate_, source_sample_time);
     }
     if (!host_time_valid) {
       host_time = monotonic_time_ns(host_time_valid);

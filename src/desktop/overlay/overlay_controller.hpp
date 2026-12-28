@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/overlay_native.hpp"
 #include <QObject>
 #include <QPointer>
 #include <QRect>
@@ -13,46 +14,10 @@ class QQuickWindow;
 class QScreen;
 class QWindow;
 
-namespace beatglass::linux_platform {
-/** Detected Linux display-server overlay backend. */
-enum class OverlayBackendKind {
-  unavailable,
-  x11,
-  wayland_layer_shell,
-  wayland_fallback,
-};
-
-/** Runtime-probed overlay capability summary for the active Linux session. */
-struct OverlayCapabilities {
-  OverlayBackendKind backend{OverlayBackendKind::unavailable};
-  bool available{false};
-  bool click_through_supported{false};
-  bool positioning_supported{false};
-  QString backend_name{QStringLiteral("Unavailable")};
-  QString diagnostic;
-};
-
-/** Private GUI-thread native Linux overlay operations seam (X11 / Wayland layer-shell / fallback).
- * The implementation never owns the Qt window; a false result means native configuration failed. */
-class OverlayNative {
-public:
-  virtual ~OverlayNative() = default;
-  /** Probe the active display server / compositor capabilities for `window`. */
-  virtual OverlayCapabilities probe(QQuickWindow* window) = 0;
-  /** Apply native flags, layer-shell placement, and click-through input region. */
-  virtual bool apply(QQuickWindow* window, bool clickThrough,
-                     QScreen* screen, const QRect& geometry) = 0;
-  /** Reset adapter-side state after the Qt window is hidden or destroyed. */
-  virtual void reset() noexcept {}
-};
-
-/** Create the runtime-probing Linux native overlay adapter (X11 + Wayland layer-shell + fallback). */
-std::unique_ptr<OverlayNative> makeOverlayNative();
-
-/** GUI-thread Linux overlay controller exposing the shared QML `overlayBridge` contract.
- * Automatically probes X11 vs Wayland (`zwlr_layer_shell_v1` + `LayerShellQt`) at runtime,
- * falls back cleanly when a compositor (e.g. GNOME Wayland) denies overlay capabilities,
- * and enforces escape-window unlock invariants whenever the control window hides or minimizes. */
+namespace beatglass::desktop {
+/** Shared GUI-thread overlay controller across Linux, Windows, and macOS.
+ * Owns geometry clamping, screen tracking, `QSettings` persistence, and click-through
+ * escape-window invariants; delegates OS window-system details to `beatglass::platform::OverlayNative`. */
 class OverlayController final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool clickThrough READ clickThrough NOTIFY clickThroughChanged)
@@ -67,8 +32,8 @@ class OverlayController final : public QObject {
   Q_PROPERTY(bool positioningSupported READ positioningSupported NOTIFY availableChanged)
   Q_PROPERTY(QString diagnostic READ diagnostic NOTIFY availableChanged)
 public:
-  /** Construct on the GUI thread, owning `native` and optional `settings`. */
-  explicit OverlayController(std::unique_ptr<OverlayNative> native = {},
+  /** Construct on the GUI thread, using `make_overlay_native()` when `native` is null. */
+  explicit OverlayController(std::unique_ptr<beatglass::platform::OverlayNative> native = {},
                              QObject* parent = nullptr,
                              std::unique_ptr<QSettings> settings = {});
   ~OverlayController() override;
@@ -84,7 +49,7 @@ public:
   qreal opacity() const;
   QRect geometry() const;
   QString displayName() const;
-  /** Enable click-through only when the backend supports it and the distinct control window is visible. */
+  /** Enable click-through only when supported by the OS backend and the distinct control window is visible. */
   Q_INVOKABLE bool setClickThrough(bool enabled);
   bool clickThrough() const;
   bool available() const;
@@ -102,9 +67,9 @@ public:
   Q_INVOKABLE bool moveToScreen(int index);
   /** Resize the overlay to positive logical dimensions, clamped to its display. */
   Q_INVOKABLE bool resizeOverlay(int width, int height);
-  /** Begin a GUI-thread interactive drag (uses system move on X11/Wayland). */
+  /** Begin a GUI-thread interactive drag. */
   Q_INVOKABLE bool beginDrag();
-  /** Compatibility hook for pointer drag updates. */
+  /** Update an active drag using native cursor tracking when applicable. */
   Q_INVOKABLE void dragToCursor();
   /** End an active drag and persist updated geometry. */
   Q_INVOKABLE void endDrag();
@@ -122,7 +87,7 @@ protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-  void setCapabilities(OverlayCapabilities next);
+  void setCapabilities(beatglass::platform::OverlayCapabilities next);
   void detach();
   bool applyNative();
   void saveSettings();
@@ -130,11 +95,12 @@ private:
   void observeScreen(QScreen* screen);
   void scheduleScreenUpdate();
 
-  std::unique_ptr<OverlayNative> native_;
+  std::unique_ptr<beatglass::platform::OverlayNative> native_;
   std::unique_ptr<QSettings> settings_;
-  OverlayCapabilities capabilities_;
+  beatglass::platform::OverlayCapabilities capabilities_;
   QTimer save_timer_;
   QTimer screen_timer_;
+  QTimer drag_timer_;
   QPointer<QQuickWindow> overlay_;
   QPointer<QWindow> control_;
   QRect saved_geometry_;
@@ -145,4 +111,4 @@ private:
   bool have_snapshot_{false};
   bool updating_screens_{false};
 };
-} // namespace beatglass::linux_platform
+} // namespace beatglass::desktop

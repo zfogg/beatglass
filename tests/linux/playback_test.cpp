@@ -1,31 +1,29 @@
 #include <catch2/catch_test_macros.hpp>
+#include "audio/playback_session.hpp"
 #include "beatglass/capture/linux_playback.hpp"
-#include "linux_playback_session.hpp"
+#include "platform/audio_backends.hpp"
 #include <array>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace {
-using beatglass::linux_audio::PlaybackBackend;
 using beatglass::linux_audio::PlaybackBackendKind;
-using beatglass::linux_audio::PlaybackDevice;
+using beatglass::platform::PlaybackDriver;
 
-class FakePlaybackBackend final : public PlaybackBackend {
+class FakePlaybackDriver final : public PlaybackDriver {
 public:
-  FakePlaybackBackend(PlaybackBackendKind kind, bool fail_open = false,
-                      std::vector<float>* sink = nullptr)
-      : kind_(kind), fail_open_(fail_open), sink_(sink) {}
+  FakePlaybackDriver(std::string name, bool fail_open = false, std::vector<float>* sink = nullptr)
+      : name_(std::move(name)), fail_open_(fail_open), sink_(sink) {}
 
-  PlaybackBackendKind kind() const noexcept override { return kind_; }
-  std::vector<PlaybackDevice> enumerate_devices() const override { return {}; }
-  bool open(const std::string& native_id, std::uint32_t rate, std::uint16_t channels,
+  std::string backend_name() const override { return open_ ? name_ : std::string{}; }
+  bool open(int device_id, std::uint32_t rate, std::uint16_t channels,
             std::size_t max_samples, std::string& error) override {
-    if (fail_open_ || !rate || !channels || !max_samples) {
+    if (fail_open_ || !rate || !channels || !max_samples || device_id == 99) {
       error = "simulated open failure";
       return false;
     }
-    opened_id = native_id;
+    opened_device = device_id;
     open_ = true;
     return true;
   }
@@ -50,10 +48,10 @@ public:
   }
   bool is_open() const noexcept override { return open_; }
 
-  std::string opened_id;
+  int opened_device{-1};
 
 private:
-  PlaybackBackendKind kind_;
+  std::string name_;
   bool fail_open_{false};
   bool open_{false};
   bool paused_{false};
@@ -76,28 +74,16 @@ TEST_CASE("linux playback backend name parsing covers PipeWire, PulseAudio, and 
   CHECK(std::string(backend_name(PlaybackBackendKind::alsa)) == "ALSA");
 }
 
-TEST_CASE("linux playback session falls back PipeWire -> PulseAudio -> ALSA") {
-  std::vector<PlaybackBackendKind> attempts;
+TEST_CASE("shared PlatformPlaybackSession coordinates PCM queue, pause/resume, and driver lifecycle") {
   std::vector<float> rendered;
-  beatglass::linux_platform::LinuxPlaybackSession session(
-      [&](PlaybackBackendKind kind) -> std::unique_ptr<PlaybackBackend> {
-        attempts.push_back(kind);
-        if (kind == PlaybackBackendKind::pipewire) {
-          return std::make_unique<FakePlaybackBackend>(kind, /*fail_open=*/true);
-        }
-        if (kind == PlaybackBackendKind::pulseaudio) {
-          return std::make_unique<FakePlaybackBackend>(kind, /*fail_open=*/false, &rendered);
-        }
-        return std::make_unique<FakePlaybackBackend>(kind, /*fail_open=*/false, &rendered);
-      });
+  beatglass::desktop::PlatformPlaybackSession session([&]() -> std::unique_ptr<PlaybackDriver> {
+    return std::make_unique<FakePlaybackDriver>("PulseAudio", false, &rendered);
+  });
 
   std::string error;
   REQUIRE(session.start(48000, 2, 1024, 1, error));
   CHECK(error.empty());
-  CHECK(session.active_backend() == PlaybackBackendKind::pulseaudio);
-  REQUIRE(attempts.size() == 2);
-  CHECK(attempts[0] == PlaybackBackendKind::pipewire);
-  CHECK(attempts[1] == PlaybackBackendKind::pulseaudio);
+  CHECK(session.active_backend_name() == "PulseAudio");
 
   const std::array<float, 4> pcm{0.25f, -0.25f, 0.5f, -0.5f};
   beatglass::AudioBlock block{};
@@ -118,40 +104,28 @@ TEST_CASE("linux playback session falls back PipeWire -> PulseAudio -> ALSA") {
   CHECK(session.state() == beatglass::PlaybackState::playing);
   session.stop();
   CHECK(session.state() == beatglass::PlaybackState::stopped);
-  CHECK(session.active_backend() == PlaybackBackendKind::auto_select);
+  CHECK(session.active_backend_name().empty());
 }
 
-TEST_CASE("linux playback session routes explicit ALSA device selection and rejects unknown IDs") {
-  std::string chosen_native_id;
-  beatglass::linux_platform::LinuxPlaybackSession session(
-      [&](PlaybackBackendKind kind) -> std::unique_ptr<PlaybackBackend> {
-        auto backend = std::make_unique<FakePlaybackBackend>(kind, false);
-        chosen_native_id = beatglass::linux_audio::backend_name(kind);
-        return backend;
-      },
-      [](PlaybackBackendKind) {
-        return std::vector<PlaybackDevice>{
-            PlaybackDevice{0, PlaybackBackendKind::pipewire, "42", "Headset", true},
-            PlaybackDevice{1, PlaybackBackendKind::alsa, "hw:0,0", "USB Audio", false},
-        };
-      });
-
+TEST_CASE("shared PlatformPlaybackSession rejects unavailable device IDs and reports errors") {
+  beatglass::desktop::PlatformPlaybackSession session([]() -> std::unique_ptr<PlaybackDriver> {
+    return std::make_unique<FakePlaybackDriver>("ALSA", false);
+  });
   std::string error;
   CHECK_FALSE(session.start_device(99, 48000, 2, 1024, 2, error));
   CHECK_FALSE(error.empty());
-
   REQUIRE(session.start_device(1, 48000, 2, 1024, 3, error));
-  CHECK(session.active_backend() == PlaybackBackendKind::alsa);
-  CHECK(chosen_native_id == "ALSA");
+  CHECK(session.active_backend_name() == "ALSA");
   session.stop();
 }
 
-TEST_CASE("linux playback enumerates compiled-in backends without crashing") {
+TEST_CASE("linux platform playback enumerates compiled-in backends cleanly") {
   const auto backends = beatglass::linux_audio::available_playback_backends();
-  const auto devices = beatglass::linux_audio::enumerate_linux_playback_devices();
+  const auto devices = beatglass::platform::enumerate_playback_devices();
   for (std::size_t i = 0; i < devices.size(); ++i) {
     CHECK(devices[i].id == static_cast<int>(i));
     CHECK_FALSE(devices[i].native_id.empty());
+    CHECK_FALSE(devices[i].backend_label.empty());
   }
   CHECK(backends.size() >= 0);
 }

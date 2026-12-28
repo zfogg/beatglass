@@ -122,6 +122,12 @@ public:
     int rc = 0;
     if (can_hw_pause_) {
       rc = snd_pcm_pause(pcm_, 1);
+      if (rc < 0) {
+        // Some ALSA plugins (such as pipewire-alsa) advertise hw pause but reject
+        // snd_pcm_pause at runtime; fall back to drop/prepare cleanly.
+        can_hw_pause_ = false;
+        rc = snd_pcm_drop(pcm_);
+      }
     } else {
       rc = snd_pcm_drop(pcm_);
     }

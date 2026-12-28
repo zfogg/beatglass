@@ -84,3 +84,22 @@ TEST_CASE("interleaved F32 chunk validator accepts multi-channel frame stride an
   // Unaligned offset is rejected.
   CHECK_FALSE(valid_interleaved_f32_chunk(4096, 2, 8192, 8, 2));
 }
+
+TEST_CASE("PipeWire graph clock ticks scale accurately to stream sample rate") {
+  using beatglass::pipewire::detail::pw_ticks_to_stream_samples;
+  double samples = 0.0;
+  // 1 second of 48 kHz graph ticks mapped onto a 48 kHz stream -> 48000 samples.
+  REQUIRE(pw_ticks_to_stream_samples(48000, 1, 48000, 48000, samples));
+  CHECK(samples == 48000.0);
+  // 1 second of 48 kHz graph ticks mapped onto a 44.1 kHz stream -> 44100 samples (no 8.8% drift).
+  REQUIRE(pw_ticks_to_stream_samples(48000, 1, 48000, 44100, samples));
+  CHECK(samples == 44100.0);
+  // Fractional rate (num > 1): 24000 ticks at 2/48000 s/tick = 1.0 s -> 44100 samples.
+  REQUIRE(pw_ticks_to_stream_samples(24000, 2, 48000, 44100, samples));
+  CHECK(samples == 44100.0);
+  // Invalid or zero inputs fail closed.
+  CHECK_FALSE(pw_ticks_to_stream_samples(0, 1, 48000, 48000, samples));
+  CHECK_FALSE(pw_ticks_to_stream_samples(48000, 0, 48000, 48000, samples));
+  CHECK_FALSE(pw_ticks_to_stream_samples(48000, 1, 0, 48000, samples));
+  CHECK_FALSE(pw_ticks_to_stream_samples(48000, 1, 48000, 0, samples));
+}

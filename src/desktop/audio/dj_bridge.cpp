@@ -1,13 +1,14 @@
-#include "linux_dj_bridge.hpp"
+#include "audio/dj_bridge.hpp"
 #include "beatglass/core/live_tempo_pipeline.hpp"
 #include <QMetaType>
 #include <chrono>
-#include <limits>
 #include <utility>
 
-namespace beatglass::linux_platform {
-DjBridge::DjBridge(SourceEpochAllocator& epochs, QObject* parent,
-                   BackendFactory backend_factory, DiscoveryFn discovery)
+namespace beatglass::desktop {
+DjBridge::DjBridge(SourceEpochAllocator& epochs,
+                   QObject* parent,
+                   BackendFactory backend_factory,
+                   DiscoveryFn discovery)
     : QObject(parent), epochs_(epochs) {
   qRegisterMetaType<PresentationUpdate>();
   connect(&timer_, &QTimer::timeout, this, &DjBridge::drain);
@@ -97,18 +98,18 @@ void DjBridge::drain() {
 }
 
 void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
-  auto backend = backend_factory ? backend_factory() : beatglass::pipewire::make_monitor_backend();
+  auto backend = backend_factory ? backend_factory() : beatglass::platform::make_capture_backend();
   if (!discovery) {
     discovery = [&backend] {
       return backend ? backend->enumerate(std::chrono::milliseconds(500))
-                     : beatglass::pipewire::Discovery{{}, -ENODEV, "PipeWire backend unavailable"};
+                     : beatglass::platform::discover_endpoints(std::chrono::milliseconds(500));
     };
   }
 
-  LiveTempoPipeline pipeline("linux-pipewire-live-tempo-experimental");
-  std::string requested_serial;
-  std::string active_serial;
-  std::string active_node_name;
+  LiveTempoPipeline pipeline("desktop-live-tempo-experimental");
+  std::string requested_id;
+  std::string active_id;
+  std::string active_persistent_name;
   std::uint32_t active_rate = 48000;
   std::uint32_t active_channels = 2;
   bool streaming = false;
@@ -124,12 +125,9 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
   };
 
   auto stop_stream = [&](std::uint64_t generation) {
-    if (streaming && backend) {
-      backend->stop();
-      backend->reset();
-    }
+    if (streaming && backend) backend->stop();
     streaming = false;
-    active_serial.clear();
+    active_id.clear();
     pipeline.publish_clear();
     publish_update(generation, false);
   };
@@ -153,15 +151,13 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
     if (quitting) break;
 
     if (endpoint_change) {
-      requested_serial = std::move(*endpoint_change);
-      active_node_name.clear();
+      requested_id = std::move(*endpoint_change);
+      active_persistent_name.clear();
       reset = true;
     }
 
     if (reset || !requested) {
-      if (streaming || !active_serial.empty()) {
-        stop_stream(generation);
-      }
+      if (streaming || !active_id.empty()) stop_stream(generation);
       if (!requested) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (generation == request_generation_) {
@@ -178,29 +174,29 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
     const auto now_ns = LiveTempoPipeline<>::now_ns();
 
     if (!backend) {
-      status_text = "PipeWire capture backend unavailable";
+      status_text = "Capture backend unavailable";
     } else {
       if (streaming) {
         const auto st = backend->poll_status();
-        if (st.requires_reacquisition() || st.has_error()) {
+        if (st.requires_reacquisition()) {
           stop_stream(generation);
-          status_text = "Reacquiring PipeWire output";
+          status_text = "Reacquiring";
           next_probe = now + std::chrono::milliseconds(500);
         } else {
-          beatglass::coreaudio::CaptureBlock block{};
-          for (unsigned i = 0; i < 16 && backend->pop_current(block); ++i) {
+          beatglass::platform::CapturedPcmBlock block{};
+          for (unsigned i = 0; i < 16 && backend->pop(block); ++i) {
             LiveCaptureChunk chunk;
             chunk.epoch = block.epoch;
             chunk.first_frame = block.first_frame;
-            chunk.host_time_ns = block.host_time;
+            chunk.host_time_ns = block.host_time_ns;
             chunk.host_time_valid = block.host_time_valid;
             chunk.sample_rate = block.sample_rate;
             chunk.channels = block.channels;
             chunk.discontinuity = block.discontinuity;
-            chunk.samples = std::span<const float>(block.samples.data(), block.sample_count);
+            chunk.samples = std::span<const float>(block.samples, block.sample_count);
             if (!pipeline.ingest(chunk, now_ns)) {
               stop_stream(generation);
-              status_text = "Capture analysis error";
+              status_text = "Error";
               next_probe = now + std::chrono::seconds(1);
               break;
             }
@@ -218,25 +214,25 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
         const auto snap = discovery();
         if (!snap.error.empty()) {
           status_text = "Error: " + snap.error;
-        } else if (snap.sinks.empty()) {
-          status_text = "Waiting for PipeWire output";
+        } else if (snap.endpoints.empty()) {
+          status_text = "Waiting for output device";
         } else {
-          const beatglass::pipewire::Sink* target = nullptr;
-          if (!requested_serial.empty()) {
-            target = beatglass::pipewire::find_reidentified_sink(
-                snap.sinks, requested_serial, active_node_name);
+          const beatglass::platform::EndpointInfo* target = nullptr;
+          if (!requested_id.empty()) {
+            target = beatglass::platform::find_reidentified_endpoint(
+                snap.endpoints, requested_id, active_persistent_name);
           } else {
-            for (const auto& sink : snap.sinks) {
-              if (sink.is_default) {
-                target = &sink;
+            for (const auto& ep : snap.endpoints) {
+              if (ep.is_default) {
+                target = &ep;
                 break;
               }
             }
-            if (!target) target = &snap.sinks.front();
+            if (!target) target = &snap.endpoints.front();
           }
 
           if (!target) {
-            status_text = "Reacquiring selected output";
+            status_text = "Reacquiring";
           } else {
             const auto epoch = epochs_.next();
             if (!epoch) {
@@ -244,13 +240,13 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
             } else {
               active_rate = target->sample_rate ? target->sample_rate : 48000;
               active_channels = target->channels ? target->channels : 2;
-              if (backend->start_stream(target->serial, *epoch, active_rate, active_channels)) {
+              if (backend->start(target->id, *epoch, active_rate, active_channels)) {
                 streaming = true;
-                active_serial = target->serial;
-                active_node_name = target->name;
+                active_id = target->id;
+                active_persistent_name = target->persistent_name;
                 status_text = "Monitoring";
               } else {
-                status_text = "Capture start failed";
+                status_text = "Error";
               }
             }
           }
@@ -269,4 +265,4 @@ void DjBridge::run(BackendFactory backend_factory, DiscoveryFn discovery) {
 
   stop_stream(request_generation_);
 }
-} // namespace beatglass::linux_platform
+} // namespace beatglass::desktop

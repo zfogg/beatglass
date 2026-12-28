@@ -1,191 +1,19 @@
-#include "linux_overlay.hpp"
-#include "windows_overlay_policy.hpp"
+#include "overlay/overlay_controller.hpp"
+#include "overlay/overlay_policy.hpp"
 #include <QEvent>
 #include <QGuiApplication>
-#include <QMargins>
 #include <QQuickWindow>
-#include <QRegion>
 #include <QScreen>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <utility>
 
-#if defined(BEATGLASS_HAS_XCB_SHAPE)
-#include <xcb/shape.h>
-#include <xcb/xcb.h>
-#endif
-
-#if defined(BEATGLASS_HAS_WAYLAND_CLIENT)
-#include <wayland-client.h>
-#endif
-
-#if defined(BEATGLASS_HAS_LAYER_SHELL_QT)
-#include <LayerShellQt/Window>
-#endif
-
-namespace beatglass::linux_platform {
-namespace {
-#if defined(BEATGLASS_HAS_WAYLAND_CLIENT)
-bool probe_wayland_layer_shell_protocol() {
-  auto* wayland_app = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
-  if (!wayland_app) return false;
-  wl_display* display = wayland_app->display();
-  if (!display) return false;
-  wl_registry* registry = wl_display_get_registry(display);
-  if (!registry) return false;
-  struct Probe {
-    bool has_layer_shell{false};
-  } probe;
-  static const wl_registry_listener kListener = {
-      [](void* data, wl_registry*, uint32_t, const char* interface, uint32_t) {
-        if (interface && std::strcmp(interface, "zwlr_layer_shell_v1") == 0) {
-          static_cast<Probe*>(data)->has_layer_shell = true;
-        }
-      },
-      [](void*, wl_registry*, uint32_t) {},
-  };
-  wl_registry_add_listener(registry, &kListener, &probe);
-  wl_display_roundtrip(display);
-  wl_registry_destroy(registry);
-  return probe.has_layer_shell;
-}
-#endif
-
-class LinuxOverlayNative final : public OverlayNative {
-public:
-  OverlayCapabilities probe(QQuickWindow*) override {
-    OverlayCapabilities caps;
-    if (!qGuiApp) {
-      caps.diagnostic = QStringLiteral("No QGuiApplication instance");
-      return caps;
-    }
-    const QString platform = qGuiApp->platformName();
-    if (platform == QStringLiteral("xcb")) {
-      caps.backend = OverlayBackendKind::x11;
-      caps.available = true;
-      caps.click_through_supported = true;
-      caps.positioning_supported = true;
-      caps.backend_name = QStringLiteral("X11");
-      caps.diagnostic.clear();
-      cached_ = caps;
-      return caps;
-    }
-    if (platform.startsWith(QStringLiteral("wayland"))) {
-      bool compositor_supports_layer_shell = false;
-#if defined(BEATGLASS_HAS_WAYLAND_CLIENT)
-      compositor_supports_layer_shell = probe_wayland_layer_shell_protocol();
-#endif
-#if defined(BEATGLASS_HAS_LAYER_SHELL_QT)
-      if (compositor_supports_layer_shell) {
-        caps.backend = OverlayBackendKind::wayland_layer_shell;
-        caps.available = true;
-        caps.click_through_supported = true;
-        caps.positioning_supported = true;
-        caps.backend_name = QStringLiteral("Wayland (layer-shell)");
-        caps.diagnostic.clear();
-        cached_ = caps;
-        return caps;
-      }
-#endif
-      caps.backend = OverlayBackendKind::wayland_fallback;
-      caps.available = false;
-      caps.click_through_supported = false;
-      caps.positioning_supported = false;
-      caps.backend_name = QStringLiteral("Wayland (compact fallback)");
-      caps.diagnostic = compositor_supports_layer_shell
-                            ? QStringLiteral("Wayland compositor supports layer-shell, but LayerShellQt is not linked in this build; using compact control-window fallback.")
-                            : QStringLiteral("Active Wayland compositor does not advertise zwlr_layer_shell_v1 (for example GNOME Mutter); using compact control-window fallback.");
-      cached_ = caps;
-      return caps;
-    }
-    caps.backend = OverlayBackendKind::unavailable;
-    caps.available = false;
-    caps.click_through_supported = false;
-    caps.positioning_supported = false;
-    caps.backend_name = QStringLiteral("Unavailable (") + platform + QStringLiteral(")");
-    caps.diagnostic = QStringLiteral("Native Linux overlay requires X11 or Wayland layer-shell; platform is ") + platform;
-    cached_ = caps;
-    return caps;
-  }
-
-  bool apply(QQuickWindow* window, bool clickThrough,
-             QScreen* screen, const QRect& geometry) override {
-    if (!window || !cached_.available) return false;
-    auto flags = window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool;
-    flags.setFlag(Qt::WindowTransparentForInput, clickThrough);
-    window->setColor(Qt::transparent);
-
-    if (cached_.backend == OverlayBackendKind::x11) {
-      const bool was_visible = window->isVisible();
-      window->setFlags(flags);
-      window->setMask(clickThrough ? QRegion(0, 0, 0, 0) : QRegion());
-#if defined(BEATGLASS_HAS_XCB_SHAPE)
-      if (auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr) {
-        if (xcb_connection_t* conn = x11->connection()) {
-          const auto wid = static_cast<xcb_window_t>(window->winId());
-          if (wid != 0) {
-            if (clickThrough) {
-              xcb_shape_rectangles(conn, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT,
-                                   XCB_CLIP_ORDERING_UNSORTED, wid, 0, 0, 0, nullptr);
-            } else {
-              xcb_shape_mask(conn, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, wid, 0, 0, XCB_PIXMAP_NONE);
-            }
-            xcb_flush(conn);
-          }
-        }
-      }
-#endif
-      if (was_visible && !window->isVisible()) window->show();
-      return true;
-    }
-
-#if defined(BEATGLASS_HAS_LAYER_SHELL_QT)
-    if (cached_.backend == OverlayBackendKind::wayland_layer_shell) {
-      window->setFlags(flags);
-      if (screen) window->setScreen(screen);
-      if (auto* layer_window = LayerShellQt::Window::get(window)) {
-        layer_window->setLayer(LayerShellQt::Window::LayerOverlay);
-        layer_window->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-        layer_window->setExclusiveZone(-1);
-        layer_window->setScope(QStringLiteral("beatglass-overlay"));
-        layer_window->setAnchors(LayerShellQt::Window::Anchors(
-            LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
-        const QRect screen_bounds = screen ? screen->availableGeometry() : QRect{};
-        const int left = screen_bounds.isEmpty() ? std::max(0, geometry.left())
-                                                 : std::max(0, geometry.left() - screen_bounds.left());
-        const int top = screen_bounds.isEmpty() ? std::max(0, geometry.top())
-                                                : std::max(0, geometry.top() - screen_bounds.top());
-        layer_window->setMargins(QMargins(left, top, 0, 0));
-      }
-      window->setMask(clickThrough ? QRegion(0, 0, 0, 0) : QRegion());
-      return true;
-    }
-#else
-    Q_UNUSED(screen);
-    Q_UNUSED(geometry);
-#endif
-    return false;
-  }
-
-  void reset() noexcept override {
-    cached_ = OverlayCapabilities{};
-  }
-
-private:
-  OverlayCapabilities cached_;
-};
-} // namespace
-
-std::unique_ptr<OverlayNative> makeOverlayNative() {
-  return std::make_unique<LinuxOverlayNative>();
-}
-
-OverlayController::OverlayController(std::unique_ptr<OverlayNative> native,
+namespace beatglass::desktop {
+OverlayController::OverlayController(std::unique_ptr<beatglass::platform::OverlayNative> native,
                                      QObject* parent,
                                      std::unique_ptr<QSettings> settings)
     : QObject(parent),
-      native_(native ? std::move(native) : makeOverlayNative()),
+      native_(native ? std::move(native) : beatglass::platform::make_overlay_native()),
       settings_(std::move(settings)) {
   save_timer_.setSingleShot(true);
   save_timer_.setInterval(150);
@@ -202,6 +30,9 @@ OverlayController::OverlayController(std::unique_ptr<OverlayNative> native,
     updating_screens_ = false;
   });
 
+  drag_timer_.setInterval(16);
+  connect(&drag_timer_, &QTimer::timeout, this, &OverlayController::dragToCursor);
+
   if (qGuiApp) {
     for (auto* screen : QGuiApplication::screens()) observeScreen(screen);
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen* screen) {
@@ -214,9 +45,7 @@ OverlayController::OverlayController(std::unique_ptr<OverlayNative> native,
   }
 }
 
-OverlayController::~OverlayController() {
-  detach();
-}
+OverlayController::~OverlayController() { detach(); }
 
 void OverlayController::observeScreen(QScreen* screen) {
   if (!screen) return;
@@ -228,7 +57,7 @@ void OverlayController::scheduleScreenUpdate() {
   if (!screen_timer_.isActive()) screen_timer_.start();
 }
 
-void OverlayController::setCapabilities(OverlayCapabilities next) {
+void OverlayController::setCapabilities(beatglass::platform::OverlayCapabilities next) {
   const bool changed = capabilities_.backend != next.backend ||
                        capabilities_.available != next.available ||
                        capabilities_.click_through_supported != next.click_through_supported ||
@@ -241,6 +70,7 @@ void OverlayController::setCapabilities(OverlayCapabilities next) {
 
 void OverlayController::detach() {
   save_timer_.stop();
+  drag_timer_.stop();
   dragging_ = false;
   if (click_through_) {
     click_through_ = false;
@@ -257,7 +87,7 @@ void OverlayController::detach() {
   overlay_ = nullptr;
   control_ = nullptr;
   if (native_) native_->reset();
-  setCapabilities(OverlayCapabilities{});
+  setCapabilities(beatglass::platform::OverlayCapabilities{});
 }
 
 bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
@@ -273,7 +103,7 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
       emit clickThroughChanged();
     }
     if (native_) native_->reset();
-    setCapabilities(OverlayCapabilities{});
+    setCapabilities(beatglass::platform::OverlayCapabilities{});
   });
   connect(control_, &QObject::destroyed, this, [this] {
     control_ = nullptr;
@@ -293,8 +123,7 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
     scheduleSave();
   });
 
-  const auto probed = native_->probe(overlay_);
-  setCapabilities(probed);
+  setCapabilities(native_->probe(overlay_));
 
   if (settings_) {
     restoring_ = true;
@@ -333,9 +162,9 @@ bool OverlayController::attach(QQuickWindow* overlay, QWindow* control) {
 
   if (!capabilities_.available) return false;
   if (!applyNative()) {
-    OverlayCapabilities failed = capabilities_;
+    auto failed = capabilities_;
     failed.available = false;
-    failed.diagnostic = QStringLiteral("Native Linux overlay configuration failed; compact fallback active.");
+    failed.diagnostic = QStringLiteral("Native overlay configuration failed; compact fallback active.");
     setCapabilities(failed);
     return false;
   }
@@ -360,7 +189,7 @@ bool OverlayController::showOverlay() {
 
 bool OverlayController::hideOverlay() {
   setClickThrough(false);
-  dragging_ = false;
+  endDrag();
   if (!overlay_) return false;
   overlay_->hide();
   return true;
@@ -378,13 +207,9 @@ bool OverlayController::setOpacity(qreal value) {
   return true;
 }
 
-qreal OverlayController::opacity() const {
-  return overlay_ ? overlay_->opacity() : saved_opacity_;
-}
+qreal OverlayController::opacity() const { return overlay_ ? overlay_->opacity() : saved_opacity_; }
 
-QRect OverlayController::geometry() const {
-  return overlay_ ? overlay_->geometry() : QRect{};
-}
+QRect OverlayController::geometry() const { return overlay_ ? overlay_->geometry() : QRect{}; }
 
 QString OverlayController::displayName() const {
   if (!overlay_) return QString{};
@@ -398,14 +223,13 @@ bool OverlayController::setClickThrough(bool enabled) {
     if (!available() || !capabilities_.click_through_supported || !overlay_ || !overlay_->isVisible()) {
       return false;
     }
-    using beatglass::windows::OverlayControlState;
     const auto control_state = !control_
         ? OverlayControlState::unavailable
         : (control_->isVisible()
                ? (control_->windowState() == Qt::WindowMinimized ? OverlayControlState::minimized
                                                                  : OverlayControlState::visible)
                : OverlayControlState::hidden);
-    if (!beatglass::windows::canEnableClickThrough(
+    if (!can_enable_click_through(
             static_cast<bool>(overlay_), overlay_ && control_ && overlay_.data() == control_.data(),
             control_state)) {
       return false;
@@ -480,8 +304,9 @@ bool OverlayController::moveToScreen(int index) {
   auto* screen = screens.at(index);
   const QRect bounds = screen->availableGeometry();
   if (bounds.isEmpty()) return false;
-  const QSize size = overlay_->size().isValid() ? overlay_->size().boundedTo(bounds.size())
-                                                : QSize(std::min(320, bounds.width()), std::min(140, bounds.height()));
+  const QSize size = overlay_->size().isValid()
+                         ? overlay_->size().boundedTo(bounds.size())
+                         : QSize(std::min(320, bounds.width()), std::min(140, bounds.height()));
   overlay_->setScreen(screen);
   overlay_->setGeometry(QRect(bounds.center() - QPoint(size.width() / 2, size.height() / 2), size));
   keepOnScreen();
@@ -500,20 +325,29 @@ bool OverlayController::resizeOverlay(int width, int height) {
 }
 
 bool OverlayController::beginDrag() {
-  if (!available() || !capabilities_.positioning_supported || !overlay_ ||
-      !overlay_->isVisible() || click_through_) {
+  if (!available() || !capabilities_.positioning_supported ||
+      !can_begin_overlay_drag(static_cast<bool>(overlay_), overlay_ && overlay_->isVisible(),
+                              click_through_)) {
     return false;
   }
   dragging_ = true;
-  if (overlay_->startSystemMove()) return true;
+  if (native_ && native_->beginDrag(overlay_)) {
+    drag_timer_.start();
+    return true;
+  }
+  overlay_->startSystemMove();
   return true;
 }
 
-void OverlayController::dragToCursor() {}
+void OverlayController::dragToCursor() {
+  if (dragging_ && native_ && overlay_) native_->dragToCursor(overlay_);
+}
 
 void OverlayController::endDrag() {
   if (!dragging_) return;
   dragging_ = false;
+  drag_timer_.stop();
+  if (native_) native_->endDrag();
   if (overlay_) {
     keepOnScreen();
     saveSettings();
@@ -553,4 +387,4 @@ bool OverlayController::eventFilter(QObject* watched, QEvent* event) {
   }
   return QObject::eventFilter(watched, event);
 }
-} // namespace beatglass::linux_platform
+} // namespace beatglass::desktop

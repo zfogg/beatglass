@@ -1,9 +1,9 @@
 #pragma once
 #pragma push_macro("slots")
 #undef slots
-#include "beatglass/capture/pipewire_source.hpp"
 #include "beatglass/capture/source_lifecycle.hpp"
 #include "beatglass/core/presentation_gate.hpp"
+#include "platform/audio_backends.hpp"
 #pragma pop_macro("slots")
 #include <QObject>
 #include <QString>
@@ -18,30 +18,32 @@
 
 Q_DECLARE_METATYPE(beatglass::PresentationUpdate)
 
-namespace beatglass::linux_platform {
-/** GUI-thread bridge driving PipeWire sink-monitor capture and live aubio tempo analysis
- * on an owned worker thread. Publishes revisioned `PresentationUpdate` snapshots and clears
- * onto the GUI thread; no audio callback ever touches UI state. */
+namespace beatglass::desktop {
+/** Shared GUI-thread bridge driving OS system-output capture and live aubio tempo analysis
+ * on an owned worker thread. Uses `beatglass::platform::make_capture_backend()` selected by
+ * CMake per OS; no OS-specific headers or `#ifdef`s appear here. */
 class DjBridge final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool active READ active NOTIFY stateChanged)
   Q_PROPERTY(QString status READ status NOTIFY stateChanged)
   Q_PROPERTY(QString selectedEndpoint READ selectedEndpoint NOTIFY stateChanged)
 public:
-  using BackendFactory = std::function<std::unique_ptr<beatglass::pipewire::MonitorBackend>()>;
-  using DiscoveryFn = std::function<beatglass::pipewire::Discovery()>;
+  using BackendFactory = std::function<std::unique_ptr<beatglass::platform::CaptureBackend>()>;
+  using DiscoveryFn = std::function<beatglass::platform::EndpointSnapshot()>;
 
   /** Construct on the GUI thread, borrowing the process-wide `SourceEpochAllocator`.
-   * Optional backend/discovery factories serve as deterministic test seams. */
-  explicit DjBridge(SourceEpochAllocator& epochs, QObject* parent = nullptr,
-                    BackendFactory backend_factory = {}, DiscoveryFn discovery = {});
+   * Optional backend/discovery factories serve as deterministic unit-test seams. */
+  explicit DjBridge(SourceEpochAllocator& epochs,
+                    QObject* parent = nullptr,
+                    BackendFactory backend_factory = {},
+                    DiscoveryFn discovery = {});
   ~DjBridge() override;
 
-  /** Request live PipeWire output monitoring asynchronously on the worker thread. */
+  /** Request live system-output monitoring asynchronously on the worker thread. */
   Q_INVOKABLE void start();
   /** Stop monitoring and deliver a revisioned clear asynchronously. */
   Q_INVOKABLE void stop();
-  /** Select an explicit sink serial; triggers clean reacquisition with a fresh epoch if active. */
+  /** Select an explicit output endpoint ID; triggers clean reacquisition with a fresh epoch if active. */
   Q_INVOKABLE void selectEndpoint(const QString& id);
 
   bool active() const;
@@ -74,4 +76,4 @@ private:
   QTimer timer_;
   std::thread worker_;
 };
-} // namespace beatglass::linux_platform
+} // namespace beatglass::desktop

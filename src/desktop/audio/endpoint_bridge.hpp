@@ -1,14 +1,15 @@
 #pragma once
-#include "beatglass/capture/detail/pipewire_discovery.hpp"
+#include "platform/audio_backends.hpp"
 #include <QObject>
 #include <QString>
 #include <QVariantList>
 #include <functional>
 #include <memory>
 
-namespace beatglass::linux_platform {
-/** GUI-thread PipeWire output-sink snapshot bridge with live hotplug refresh and
- * re-identification across server restarts. No audio callback runs on this thread. */
+namespace beatglass::desktop {
+/** Shared GUI-thread output-endpoint snapshot bridge across all platforms.
+ * Delegates OS discovery and hotplug watching to `beatglass::platform` factories
+ * compiled for the target OS by CMake; no audio callbacks run on this thread. */
 class EndpointBridge final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantList endpoints READ endpoints NOTIFY changed)
@@ -17,19 +18,22 @@ class EndpointBridge final : public QObject {
   Q_PROPERTY(QString error READ error NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
 public:
-  using DiscoveryFn = std::function<beatglass::pipewire::Discovery()>;
+  using DiscoveryFn = std::function<beatglass::platform::EndpointSnapshot()>;
+  using WatcherFactory = std::function<std::unique_ptr<beatglass::platform::EndpointWatcher>()>;
 
-  /** Construct on the GUI thread. An optional discovery function acts as a synchronous test seam. */
-  explicit EndpointBridge(QObject* parent = nullptr, DiscoveryFn discovery = {});
+  /** Construct on the GUI thread; optional factories act as synchronous unit-test seams. */
+  explicit EndpointBridge(QObject* parent = nullptr,
+                          DiscoveryFn discovery = {},
+                          WatcherFactory watcher_factory = {});
   ~EndpointBridge() override;
 
-  /** Refresh the owned PipeWire sink snapshot on the GUI/control thread. */
+  /** Refresh the owned output-endpoint snapshot on the GUI/control thread. */
   Q_INVOKABLE void refresh();
-  /** Select a sink serial from the current snapshot; stale or unknown serials are rejected. */
+  /** Select an endpoint ID from the current snapshot; unknown or stale IDs are rejected. */
   Q_INVOKABLE bool select(const QString& id);
-  /** Start watching live PipeWire registry changes and coalesce refreshes onto the GUI thread. */
+  /** Start watching live OS endpoint changes and coalesce refreshes onto the GUI thread. */
   bool startWatching();
-  /** Stop the background PipeWire registry watcher. */
+  /** Stop the background OS endpoint watcher; safe to call repeatedly. */
   void stopWatching() noexcept;
 
   QVariantList endpoints() const { return endpoints_; }
@@ -47,11 +51,12 @@ private:
   void updateStatus();
 
   DiscoveryFn discovery_;
-  beatglass::pipewire::Discovery snapshot_;
-  std::unique_ptr<beatglass::pipewire::RegistryWatcher> watcher_;
+  WatcherFactory watcher_factory_;
+  beatglass::platform::EndpointSnapshot snapshot_;
+  std::unique_ptr<beatglass::platform::EndpointWatcher> watcher_;
   QVariantList endpoints_;
   QString selected_;
-  std::string selected_node_name_;
+  std::string selected_persistent_name_;
   std::uint32_t selected_rate_{48000};
   std::uint32_t selected_channels_{2};
   bool selection_lost_{false};
@@ -59,4 +64,4 @@ private:
   QString error_;
   QString status_{QStringLiteral("Stopped")};
 };
-} // namespace beatglass::linux_platform
+} // namespace beatglass::desktop

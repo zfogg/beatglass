@@ -28,6 +28,24 @@ inline bool valid_interleaved_f32_chunk(std::uint32_t sample_bytes,
   return true;
 }
 
+/** Convert PipeWire graph clock ticks (`ticks * rate_num / rate_denom` seconds) into
+ * stream sample frames at `stream_rate`. Returns false when inputs are non-positive. */
+inline bool pw_ticks_to_stream_samples(std::int64_t ticks,
+                                       std::uint32_t rate_num,
+                                       std::uint32_t rate_denom,
+                                       std::uint32_t stream_rate,
+                                       double& out_samples) noexcept {
+  if (ticks <= 0 || rate_num == 0 || rate_denom == 0 || stream_rate == 0) {
+    out_samples = 0.0;
+    return false;
+  }
+  const double seconds =
+      static_cast<double>(ticks) *
+      (static_cast<double>(rate_num) / static_cast<double>(rate_denom));
+  out_samples = seconds * static_cast<double>(stream_rate);
+  return true;
+}
+
 /** Linux-only control-thread seam for native pw_stream ownership. */
 class StreamOwner {
 public:

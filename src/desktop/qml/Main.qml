@@ -38,7 +38,7 @@ ApplicationWindow {
     property var captureMonitorBridge: typeof captureMonitor !== "undefined" ? captureMonitor : null
     property var endpointSelectionBridge: typeof endpointSelection !== "undefined" ? endpointSelection : null
     property var themePreferencesBridge: typeof themePreferences !== "undefined" ? themePreferences : null
-    property var overlayBridge: typeof macOverlayController !== "undefined" ? macOverlayController : (typeof linuxOverlayController !== "undefined" ? linuxOverlayController : null)
+    property var overlayBridge: typeof overlayController !== "undefined" ? overlayController : (typeof macOverlayController !== "undefined" ? macOverlayController : null)
     property var storageRecoveryBridge: typeof storageRecovery !== "undefined" ? storageRecovery : null
     property bool overlayDisplaySelectionRequired: false
     property bool overlayDisplayRecoveryPending: false
