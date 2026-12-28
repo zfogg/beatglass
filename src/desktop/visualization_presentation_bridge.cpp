@@ -10,7 +10,15 @@ bool VisualizationPresentationBridge::apply(std::uint64_t generation, std::uint6
     return false;
   }
   QVariantList waveform, spectrum;
-  for (unsigned i = 0; i < frame.waveform_size; ++i) waveform.push_back(QVariantList{frame.minimum[i], frame.maximum[i]});
+  waveform.reserve(static_cast<qsizetype>(frame.waveform_size));
+  for (unsigned i = 0; i < frame.waveform_size; ++i) {
+    QVariantList pair;
+    pair.reserve(2);
+    pair.push_back(frame.minimum[i]);
+    pair.push_back(frame.maximum[i]);
+    waveform.push_back(std::move(pair));
+  }
+  spectrum.reserve(static_cast<qsizetype>(frame.spectrum_size));
   for (float value : frame.magnitude) spectrum.push_back(value);
   waveform_ = std::move(waveform); spectrum_ = std::move(spectrum); emit changed(); return true;
 }

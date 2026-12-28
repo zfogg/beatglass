@@ -1,4 +1,5 @@
 #pragma once
+#include "beatglass/core/musical_intelligence.hpp"
 #include "beatglass/core/results.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -67,4 +68,17 @@ using ReplayBeatObserver = std::function<void(const ReplayBeat&)>;
 TempoResult replay_file(const std::filesystem::path& path, const ReplayObserver& observer,
                         const ReplayBeatObserver& beat_observer = {},
                         std::stop_token cancel = {});
+
+/** Progress callback for full offline musical file analysis (decoded_frames, total_frames). */
+using MusicAnalysisProgress = std::function<void(std::uint64_t decoded_frames, std::uint64_t total_frames)>;
+
+/** Decode and run the shared musical intelligence pipeline on a local audio file.
+ * Produces disambiguated BPM, beat grid, validated track key + Camelot + alternative,
+ * Viterbi-segmented timestamped chords, honest uncertainty tiers, and a bounded waveform/FFT preview.
+ * Synchronous worker-thread work; never modifies the source file.
+ * @throws std::exception on decoder, invalid PCM, or cancellation errors.
+ */
+TrackAnalysisResult analyze_music_file(const std::filesystem::path& path,
+                                       const MusicAnalysisProgress& progress = {},
+                                       std::stop_token cancel = {});
 }

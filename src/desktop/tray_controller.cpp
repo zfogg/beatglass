@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QMenu>
+#include <QMetaMethod>
 #include <QSize>
 #include <QWindow>
 #include <utility>
@@ -37,6 +38,8 @@ TrayController::TrayController(Options options, QObject* parent)
     : QObject(parent),
       settings_(std::move(options.settings)),
       tray_available_override_(options.tray_available_override),
+      tray_availability_probe_(std::move(options.tray_availability_probe)),
+      overlay_toggle_handler_(std::move(options.overlay_toggle_handler)),
       url_opener_(std::move(options.url_opener)),
       quit_handler_(std::move(options.quit_handler)),
       icon_(std::move(options.icon)),
@@ -56,6 +59,10 @@ TrayController::TrayController(Options options, QObject* parent)
   }
 
   close_to_tray_ = settings_->value(QString::fromLatin1(kCloseToTrayKey), false).toBool();
+  last_tray_available_ = trayAvailable();
+
+  availability_timer_.setInterval(1500);
+  connect(&availability_timer_, &QTimer::timeout, this, &TrayController::refreshTrayAvailability);
 
   open_action_ = menu_->addAction(QStringLiteral("Open Beatglass"));
   open_action_->setToolTip(QStringLiteral("Show and focus the main Beatglass window"));
@@ -81,6 +88,8 @@ TrayController::TrayController(Options options, QObject* parent)
 }
 
 TrayController::~TrayController() {
+  availability_timer_.stop();
+  quitting_ = true;
   hideTrayIcon();
   if (tray_icon_) {
     tray_icon_->setContextMenu(nullptr);
@@ -107,6 +116,9 @@ void TrayController::attach(QWindow* mainWindow, OverlayController* overlayContr
 }
 
 bool TrayController::trayAvailable() const noexcept {
+  if (tray_availability_probe_) {
+    return tray_availability_probe_();
+  }
   if (tray_available_override_.has_value()) {
     return *tray_available_override_;
   }
@@ -114,12 +126,17 @@ bool TrayController::trayAvailable() const noexcept {
 }
 
 bool TrayController::showTrayIcon() {
-  if (quitting_ || !trayAvailable()) {
+  const bool available = trayAvailable();
+  if (last_tray_available_ != available) {
+    last_tray_available_ = available;
+    emit trayAvailableChanged();
+  }
+  if (quitting_ || !available) {
     hideTrayIcon();
     return false;
   }
 
-  if (QSystemTrayIcon::isSystemTrayAvailable()) {
+  if (QSystemTrayIcon::isSystemTrayAvailable() && !tray_availability_probe_ && !tray_available_override_.has_value()) {
     if (!tray_icon_) {
       tray_icon_ = std::make_unique<QSystemTrayIcon>(icon_);
       tray_icon_->setToolTip(QStringLiteral("Beatglass"));
@@ -133,8 +150,8 @@ bool TrayController::showTrayIcon() {
     tray_icon_->show();
   }
 
-  const bool now_visible = tray_available_override_.has_value()
-                               ? *tray_available_override_
+  const bool now_visible = (tray_availability_probe_ || tray_available_override_.has_value())
+                               ? available
                                : (tray_icon_ && tray_icon_->isVisible());
   if (tray_visible_ != now_visible) {
     tray_visible_ = now_visible;
@@ -143,19 +160,67 @@ bool TrayController::showTrayIcon() {
   } else {
     syncQuitOnLastWindowClosed();
   }
+  if (tray_visible_ && !quitting_) {
+    availability_timer_.start();
+  }
   return tray_visible_;
 }
 
 void TrayController::hideTrayIcon() {
+  availability_timer_.stop();
   if (tray_icon_) {
     tray_icon_->hide();
   }
+  const bool was_visible = tray_visible_;
   if (tray_visible_) {
     tray_visible_ = false;
     syncQuitOnLastWindowClosed();
     emit trayVisibleChanged();
   } else {
     syncQuitOnLastWindowClosed();
+  }
+  if (!quitting_ && (was_visible || hidden_to_tray_)) {
+    restoreMainWindowIfStranded();
+  }
+}
+
+void TrayController::refreshTrayAvailability() {
+  const bool available = trayAvailable();
+  const bool avail_changed = (last_tray_available_ != available);
+  last_tray_available_ = available;
+  if (avail_changed) {
+    emit trayAvailableChanged();
+  }
+
+  const bool icon_disappeared =
+      tray_visible_ && !tray_availability_probe_ && !tray_available_override_.has_value() &&
+      (!tray_icon_ || !tray_icon_->isVisible());
+  if (!available || icon_disappeared) {
+    if (tray_icon_) {
+      tray_icon_->hide();
+    }
+    if (tray_visible_) {
+      tray_visible_ = false;
+      syncQuitOnLastWindowClosed();
+      emit trayVisibleChanged();
+    } else {
+      syncQuitOnLastWindowClosed();
+    }
+    if (!quitting_) {
+      restoreMainWindowIfStranded();
+    }
+  }
+}
+
+void TrayController::restoreMainWindowIfStranded() {
+  if (quitting_ || !main_window_) return;
+  const bool overlay_visible = overlay_ && overlay_->visible();
+  const bool main_hidden = !main_window_->isVisible() ||
+                           main_window_->windowStates().testFlag(Qt::WindowMinimized);
+  if (main_hidden && (hidden_to_tray_ || !overlay_visible)) {
+    hidden_to_tray_ = false;
+    openMainWindow();
+    emit trayLostRestoredMainWindow();
   }
 }
 
@@ -176,12 +241,15 @@ bool TrayController::shouldHideOnClose() const noexcept {
 
 void TrayController::hideMainWindowToTray() {
   syncQuitOnLastWindowClosed();
+  if (!shouldHideOnClose()) return;
   if (main_window_) {
+    hidden_to_tray_ = true;
     main_window_->hide();
   }
 }
 
 void TrayController::openMainWindow() {
+  hidden_to_tray_ = false;
   if (!main_window_) return;
   if (main_window_->windowStates().testFlag(Qt::WindowMinimized)) {
     main_window_->showNormal();
@@ -194,8 +262,40 @@ void TrayController::openMainWindow() {
 
 void TrayController::toggleOverlay() {
   if (!overlay_ || !overlay_->available()) return;
+  const bool want_visible = !overlay_->visible();
+  if (overlay_toggle_handler_) {
+    if (want_visible) hidden_to_tray_ = false;
+    overlay_toggle_handler_(want_visible);
+    syncOverlayAction();
+    return;
+  }
+
+  const bool show_connected = isSignalConnected(
+      QMetaMethod::fromSignal(&TrayController::overlayShowRequested));
+  const bool hide_connected = isSignalConnected(
+      QMetaMethod::fromSignal(&TrayController::overlayHideRequested));
+
+  if (want_visible && show_connected) {
+    hidden_to_tray_ = false;
+    emit overlayShowRequested();
+    syncOverlayAction();
+    return;
+  }
+  if (!want_visible && hide_connected) {
+    hidden_to_tray_ = false;
+    emit overlayHideRequested();
+    syncOverlayAction();
+    return;
+  }
+
+  // Fallback when no QML workflow receiver is attached (e.g. standalone C++ caller):
+  // still ensure hiding the overlay never leaves both windows hidden.
   if (overlay_->visible()) {
     overlay_->hideOverlay();
+    if (main_window_ && (!main_window_->isVisible() ||
+                         main_window_->windowStates().testFlag(Qt::WindowMinimized))) {
+      openMainWindow();
+    }
   } else {
     if (main_window_ && (!main_window_->isVisible() ||
                          main_window_->windowStates().testFlag(Qt::WindowMinimized))) {

@@ -96,6 +96,7 @@ searchable, cross-linked documentation site alongside the Hawkmoth C++ API.
    ../../design/v1/REVIEW.md
    ../essentia-spike.md
    ../tonal-experiment.md
+   ../musical-intelligence-benchmark.md
    ../issue-76-visual-implementation-audit.md
 
 .. toctree::

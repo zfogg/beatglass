@@ -39,15 +39,38 @@ void print_colors(std::string_view low, std::string_view mid, std::string_view h
   }
   std::cout << "visualization colors: low " << low << ", mid " << mid << ", high " << high << "\n";
 }
-void json_result(const char* type, const beatglass::TempoResult& r, std::string_view low, std::string_view mid, std::string_view high, std::string_view source_mode, std::uint64_t frame = 0) {
+void json_result(const char* type, const beatglass::TempoResult& r, std::string_view low, std::string_view mid, std::string_view high, std::string_view source_mode, std::uint64_t frame = 0, const beatglass::TrackAnalysisResult* music = nullptr) {
   std::cout << "{\"type\":\"" << type << "\",\"schema_version\":1";
   if (std::string_view(type) == "replay") std::cout << ",\"observed_through\":" << frame;
   std::cout << ",\"format\":"; json_string(r.metadata.format);
   std::cout << ",\"sample_rate\":" << r.metadata.sample_rate << ",\"channels\":" << r.metadata.channels
             << ",\"frames\":" << r.metadata.frames << ",\"duration_seconds\":"
             << (r.metadata.sample_rate ? static_cast<double>(r.metadata.frames) / r.metadata.sample_rate : 0.0)
-            << ",\"beats\":" << r.beats << ",\"bpm\":";
-  if (r.bpm) std::cout << *r.bpm; else std::cout << "null";
+            << ",\"beats\":" << (music && !music->beat_frames.empty() ? music->beat_frames.size() : r.beats)
+            << ",\"bpm\":";
+  const auto eff_bpm = (music && music->bpm) ? music->bpm : r.bpm;
+  if (eff_bpm) std::cout << *eff_bpm; else std::cout << "null";
+  if (music) {
+    std::cout << ",\"key\":";
+    if (music->track_key.key) json_string(music->track_key.key->label); else std::cout << "null";
+    std::cout << ",\"camelot\":";
+    if (music->track_key.key) json_string(music->track_key.key->camelot); else std::cout << "null";
+    std::cout << ",\"alternative_key\":";
+    if (music->track_key.alternative) json_string(music->track_key.alternative->label); else std::cout << "null";
+    std::cout << ",\"harmony_uncertainty\":"; json_string(beatglass::uncertainty_label(music->track_key.uncertainty));
+    std::cout << ",\"tempo_uncertainty\":"; json_string(beatglass::uncertainty_label(music->tempo_uncertainty));
+    std::cout << ",\"chords\":[";
+    const double sr = music->sample_rate > 0 ? static_cast<double>(music->sample_rate) : 44100.0;
+    for (std::size_t i = 0; i < music->chords.size(); ++i) {
+      if (i > 0) std::cout << ',';
+      const auto& c = music->chords[i];
+      std::cout << "{\"label\":"; json_string(c.chord.label);
+      std::cout << ",\"start_frame\":" << c.start.frame << ",\"end_frame\":" << c.end.frame
+                << ",\"start_seconds\":" << (static_cast<double>(c.start.frame) / sr)
+                << ",\"end_seconds\":" << (static_cast<double>(c.end.frame) / sr) << '}';
+    }
+    std::cout << ']';
+  }
   std::cout << ",\"state\":\"" << beatglass::cli::state_label(r.state) << "\",\"capture_source\":\"" << source_mode << "\",\"visualization_colors\":{";
   std::cout << "\"low\":"; json_string(low); std::cout << ",\"mid\":"; json_string(mid); std::cout << ",\"high\":"; json_string(high); std::cout << "}}\n";
 }
@@ -107,7 +130,41 @@ int main(int argc, char** argv) {
   cli_span.set_attribute("beatglass.cli.json", json);
   cli_span.set_attribute("beatglass.capture.source_mode", source_mode);
   try {
-    const auto r = replay ? beatglass::replay_file(path, [json, &low_color, &mid_color, &high_color, &source_mode](std::uint64_t frame, const beatglass::TempoResult& state) {
+    if (!replay) {
+      const auto music = beatglass::analyze_music_file(path);
+      beatglass::TempoResult r;
+      r.metadata = {music.sample_rate, music.channels, music.total_frames, music.format};
+      r.bpm = music.bpm;
+      r.beats = static_cast<unsigned>(std::min<std::size_t>(music.beat_frames.size(), std::numeric_limits<unsigned>::max()));
+      r.state = (music.bpm || music.track_key.key || !music.chords.empty())
+          ? beatglass::TrackingState::tracking : beatglass::TrackingState::silent;
+      cli_span.set_attribute("beatglass.audio.format", r.metadata.format);
+      cli_span.set_attribute("beatglass.tempo.beats", static_cast<std::int64_t>(r.beats));
+      if (r.bpm) cli_span.set_attribute("beatglass.tempo.bpm", static_cast<double>(*r.bpm));
+      cli_span.set_attribute("beatglass.tracking.state", beatglass::cli::state_label(r.state));
+      if (json) { json_result("result", r, low_color, mid_color, high_color, source_mode, 0, &music); return 0; }
+      std::cout << "format: " << r.metadata.format << "\nsample rate: " << r.metadata.sample_rate
+                << "\nchannels: " << r.metadata.channels << "\nframes: " << r.metadata.frames
+                << "\nduration seconds: " << music.duration_seconds << "\nbeats: " << r.beats << "\ntempo: ";
+      if (r.bpm) std::cout << *r.bpm << " BPM (" << beatglass::uncertainty_label(music.tempo_uncertainty) << ")\n";
+      else std::cout << "unknown\n";
+      std::cout << "key: ";
+      if (music.track_key.key) {
+        std::cout << music.track_key.key->label << " (" << music.track_key.key->camelot << ", "
+                  << beatglass::uncertainty_label(music.track_key.uncertainty) << ")";
+        if (music.track_key.alternative) {
+          std::cout << " · alt: " << music.track_key.alternative->label
+                    << " (" << music.track_key.alternative->camelot << ")";
+        }
+        std::cout << "\n";
+      } else {
+        std::cout << "unknown\n";
+      }
+      std::cout << "chords: " << music.chords.size() << " segments\n";
+      print_colors(low_color, mid_color, high_color, false); std::cout << "capture source: " << source_mode << "\n";
+      return 0;
+    }
+    const auto r = beatglass::replay_file(path, [json, &low_color, &mid_color, &high_color, &source_mode](std::uint64_t frame, const beatglass::TempoResult& state) {
       if (json) { json_result("replay", state, low_color, mid_color, high_color, source_mode, frame); return; }
       const auto duration = state.metadata.sample_rate
           ? static_cast<double>(state.metadata.frames) / state.metadata.sample_rate : 0.0;
@@ -118,7 +175,7 @@ int main(int argc, char** argv) {
       if (!json) return;
       std::cout << "{\"type\":\"beat\",\"schema_version\":1,\"epoch\":" << beat.epoch
                 << ",\"frame\":" << beat.frame << ",\"observed_through\":" << beat.observed_through << "}\n";
-    }) : beatglass::analyze_file(path);
+    });
     cli_span.set_attribute("beatglass.audio.format", r.metadata.format);
     cli_span.set_attribute("beatglass.tempo.beats", static_cast<std::int64_t>(r.beats));
     if (r.bpm) cli_span.set_attribute("beatglass.tempo.bpm", static_cast<double>(*r.bpm));
