@@ -26,5 +26,21 @@ struct Snapshot {
   std::vector<Beat> beats;
   std::vector<ChordSegment> chords;
   std::string estimator_version, configuration_id;
+  /** Source sample rate in frames per second, or zero when unavailable. */
+  std::uint32_t sample_rate{};
+  /** Camelot wheel code for the primary key candidate (for example "8A"), when available. */
+  std::optional<std::string> camelot_key;
+  /** Runner-up or relative major/minor key label, when available. */
+  std::optional<std::string> alternative_key;
+  /** Camelot wheel code for the alternative key, when available. */
+  std::optional<std::string> alternative_camelot;
+  /** Honest harmony uncertainty tier ("unknown", "ambiguous", "provisional", "confident"). */
+  std::string harmony_uncertainty;
+  /** Honest tempo uncertainty tier ("unknown", "provisional", "confident"). */
+  std::string tempo_uncertainty;
+  /** Current beat phase in [0.0, 1.0) locked to the estimated beat grid. */
+  float beat_phase{};
+  /** Normalized recent RMS activity level in [0.0, 1.0] for live signal indicators. */
+  float signal_level{};
 };
 }
