@@ -7,11 +7,15 @@
 #include "analysis_job_bridge.hpp"
 #include "beatglass/library/detail/file_fingerprint.hpp"
 #include "beatglass/library/detail/job_executor.hpp"
+#include <sqlite3.h>
 #endif
 #include <QFile>
+#include <QFileInfo>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <chrono>
+#include <filesystem>
 #include <future>
 #include <memory>
 
@@ -387,6 +391,205 @@ private slots:
     // Stale/torn result must NOT be written into SQLite cache or published to presentation.
     QCOMPARE(bridge.cachedTrackCount(), 0);
     QVERIFY(!analysis.hasResult());
+  }
+
+  void analysisJobBridgeValidatesPersistedContentIdentityOnReopenWithoutHashingOnSort() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dbPath = dir.filePath(QStringLiteral("reopen-identity.sqlite"));
+
+    auto makePayload = [](float bpm, std::uint8_t pc, beatglass::MusicalMode mode) {
+      beatglass::TrackAnalysisResult r;
+      r.format = "WAV";
+      r.sample_rate = 44100;
+      r.channels = 2;
+      r.total_frames = 441000;
+      r.duration_seconds = 10.0;
+      r.bpm = bpm;
+      r.tempo_uncertainty = beatglass::UncertaintyLevel::confident;
+      r.track_key.key = beatglass::make_musical_key(pc, mode);
+      r.track_key.uncertainty = beatglass::UncertaintyLevel::confident;
+      r.waveform = {{-0.5f, 0.5f}, {-0.6f, 0.6f}};
+      r.spectrum = {0.1f, 0.2f};
+      return QString::fromStdString(beatglass::serialize_track_analysis_json(r));
+    };
+
+    const QString p1 = dir.filePath(QStringLiteral("track-1.wav"));
+    const QString p2 = dir.filePath(QStringLiteral("track-2.wav"));
+    const QString p3 = dir.filePath(QStringLiteral("track-3.wav"));
+    const QString p4 = dir.filePath(QStringLiteral("track-4.wav"));
+    auto writeExact = [](const QString& path, const QByteArray& bytes) {
+      QFile f(path);
+      QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      QCOMPARE(f.write(bytes), bytes.size());
+      f.flush();
+      f.close();
+    };
+    writeExact(p1, QByteArrayLiteral("track-1-original-bytes-0001"));
+    writeExact(p2, QByteArrayLiteral("track-2-original-bytes-0002"));
+    writeExact(p3, QByteArrayLiteral("track-3-original-bytes-0003"));
+    writeExact(p4, QByteArrayLiteral("track-4-original-bytes-0004"));
+
+    // Populate the SQLite cache in the first bridge session, then close it.
+    {
+      beatglass::library_detail::JobExecutor executor(1);
+      AnalysisJobBridge writer(executor);
+      QVERIFY(writer.setCacheDatabasePath(dbPath));
+      QVERIFY(writer.cacheTrackPayload(p1, makePayload(120.0f, 0, beatglass::MusicalMode::major)));  // C major / 8B
+      QVERIFY(writer.cacheTrackPayload(p2, makePayload(124.0f, 9, beatglass::MusicalMode::minor)));  // A minor / 8A
+      QVERIFY(writer.cacheTrackPayload(p3, makePayload(128.0f, 4, beatglass::MusicalMode::minor)));  // E minor / 9A
+      QVERIFY(writer.cacheTrackPayload(p4, makePayload(132.0f, 2, beatglass::MusicalMode::minor)));  // D minor / 7A
+      QCOMPARE(writer.cachedTrackCount(), 4);
+    }
+
+    // Overwrite track-2 with DIFFERENT bytes of the EXACT SAME SIZE and restore its EXACT ORIGINAL MTIME.
+    const std::filesystem::path fsP2 = p2.toStdString();
+    const auto origMtimeP2 = std::filesystem::last_write_time(fsP2);
+    const auto origSizeP2 = QFileInfo(p2).size();
+    const auto origQtMtimeP2 = QFileInfo(p2).lastModified().toMSecsSinceEpoch();
+    writeExact(p2, QByteArrayLiteral("track-2-MUTATED!-bytes-9999"));
+    std::filesystem::last_write_time(fsP2, origMtimeP2);
+    QCOMPARE(QFileInfo(p2).size(), origSizeP2);
+    QCOMPARE(QFileInfo(p2).lastModified().toMSecsSinceEpoch(), origQtMtimeP2);
+
+    // Touch track-3 (different mtime, identical bytes) to verify content-hash healing on reopen.
+    const std::filesystem::path fsP3 = p3.toStdString();
+    std::filesystem::last_write_time(fsP3, std::filesystem::last_write_time(fsP3) + std::chrono::seconds(10));
+
+    // Reopen the SQLite database in a fresh bridge (simulating app restart).
+    beatglass::library_detail::JobExecutor executor(1);
+    AnalysisJobBridge reopened(executor);
+    AnalysisPresentation analysis;
+    VisualizationPresentationBridge vis;
+    reopened.setPresentationTargets(&analysis, &vis);
+    QVERIFY(reopened.setCacheDatabasePath(dbPath));
+    QCOMPARE(reopened.cachedTrackCount(), 4);
+
+    // Repeated library summary lookups (as triggered by every library sort) MUST NOT hash files.
+    for (int sortPass = 0; sortPass < 10; ++sortPass) {
+      QVERIFY(reopened.cachedTrackSummary(p1).value(QStringLiteral("found")).toBool());
+      QVERIFY(reopened.cachedTrackSummary(p4).value(QStringLiteral("found")).toBool());
+      (void)reopened.cachedTrackSummary(p2);
+      const QVariantMap touchedSummary = reopened.cachedTrackSummary(p3);
+      QVERIFY(!touchedSummary.value(QStringLiteral("found")).toBool());
+      QVERIFY(touchedSummary.value(QStringLiteral("stale")).toBool());
+    }
+    QCOMPARE(reopened.cacheContentHashChecks(), 0ULL);
+
+    // Selecting track-2 (same size + same mtime, DIFFERENT bytes) MUST fail content-identity validation.
+    QSignalSpy evictedSpy(&reopened, &AnalysisJobBridge::trackCacheUpdated);
+    QVERIFY(!reopened.loadCachedTrack(p2));
+    QCOMPARE(reopened.cacheContentHashChecks(), 1ULL);
+    QVERIFY(!analysis.hasResult());
+    QVERIFY(vis.waveform().isEmpty());
+    QVERIFY(evictedSpy.count() >= 1);
+    QCOMPARE(reopened.cachedTrackCount(), 3);
+    QVERIFY(!reopened.cachedTrackSummary(p2).value(QStringLiteral("found")).toBool());
+
+    // Selecting unmodified track-1 validates its persisted SHA-256 and hydrates presentation.
+    QVERIFY(reopened.loadCachedTrack(p1));
+    QCOMPARE(reopened.cacheContentHashChecks(), 2ULL);
+    QVERIFY(analysis.hasResult());
+    QCOMPARE(analysis.camelot(), QStringLiteral("8B"));
+    QCOMPARE(analysis.bpm(), QStringLiteral("120.0"));
+
+    // Selecting touched-but-identical track-3 validates SHA-256, hydrates, and heals its mtime hint.
+    QVERIFY(reopened.loadCachedTrack(p3));
+    QCOMPARE(reopened.cacheContentHashChecks(), 3ULL);
+    QCOMPARE(analysis.camelot(), QStringLiteral("9A"));
+    QCOMPARE(analysis.bpm(), QStringLiteral("128.0"));
+    QVERIFY(reopened.cachedTrackSummary(p3).value(QStringLiteral("found")).toBool());
+  }
+
+  void analysisJobBridgeMigratesLegacyCacheTableAndRejectsUnhashedRows() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dbPath = dir.filePath(QStringLiteral("legacy.sqlite"));
+    const QString audioPath = dir.filePath(QStringLiteral("legacy-track.wav"));
+    {
+      QFile f(audioPath);
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("legacy-audio-bytes-12345");
+    }
+    const QFileInfo fi(audioPath);
+
+    beatglass::TrackAnalysisResult r;
+    r.format = "WAV";
+    r.sample_rate = 44100;
+    r.channels = 2;
+    r.total_frames = 44100;
+    r.duration_seconds = 1.0;
+    r.bpm = 126.0f;
+    r.track_key.key = beatglass::make_musical_key(9, beatglass::MusicalMode::minor);
+    r.track_key.uncertainty = beatglass::UncertaintyLevel::confident;
+    const QString payload = QString::fromStdString(beatglass::serialize_track_analysis_json(r));
+
+    // Create a legacy track_cache schema without content_hash and insert a size+mtime matching row.
+    sqlite3* rawDb = nullptr;
+    QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &rawDb), SQLITE_OK);
+    QVERIFY(rawDb != nullptr);
+    const char* createSql =
+        "CREATE TABLE track_cache ("
+        "  path TEXT PRIMARY KEY,"
+        "  size_bytes INTEGER NOT NULL,"
+        "  modified_ms INTEGER NOT NULL,"
+        "  engine_version TEXT NOT NULL,"
+        "  config_id TEXT NOT NULL,"
+        "  bpm REAL,"
+        "  key_label TEXT NOT NULL DEFAULT '',"
+        "  short_key TEXT NOT NULL DEFAULT '',"
+        "  camelot TEXT NOT NULL DEFAULT '',"
+        "  uncertainty TEXT NOT NULL DEFAULT 'unknown',"
+        "  duration_seconds REAL NOT NULL DEFAULT 0,"
+        "  format TEXT NOT NULL DEFAULT '',"
+        "  payload TEXT NOT NULL"
+        ");";
+    QCOMPARE(sqlite3_exec(rawDb, createSql, nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_stmt* stmt = nullptr;
+    const char* insertSql =
+        "INSERT INTO track_cache(path,size_bytes,modified_ms,engine_version,config_id,bpm,"
+        "key_label,short_key,camelot,uncertainty,duration_seconds,format,payload) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?);";
+    QCOMPARE(sqlite3_prepare_v2(rawDb, insertSql, -1, &stmt, nullptr), SQLITE_OK);
+    const QByteArray pUtf8 = audioPath.toUtf8();
+    const QByteArray payloadUtf8 = payload.toUtf8();
+    sqlite3_bind_text(stmt, 1, pUtf8.constData(), pUtf8.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, fi.size());
+    sqlite3_bind_int64(stmt, 3, fi.lastModified().toMSecsSinceEpoch());
+    sqlite3_bind_text(stmt, 4, r.engine_version.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, r.configuration_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 6, 126.0);
+    sqlite3_bind_text(stmt, 7, "A minor", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, "Am", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, "8A", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 10, "confident", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 11, 1.0);
+    sqlite3_bind_text(stmt, 12, "WAV", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 13, payloadUtf8.constData(), payloadUtf8.size(), SQLITE_TRANSIENT);
+    QCOMPARE(sqlite3_step(stmt), SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    sqlite3_close(rawDb);
+
+    // Opening the legacy DB migrates schema cleanly, refuses to trust unhashed row, and allows fresh caching.
+    beatglass::library_detail::JobExecutor executor(1);
+    AnalysisJobBridge bridge(executor);
+    AnalysisPresentation analysis;
+    bridge.setPresentationTargets(&analysis, nullptr);
+    QVERIFY(bridge.setCacheDatabasePath(dbPath));
+
+    const QVariantMap legacySummary = bridge.cachedTrackSummary(audioPath);
+    QVERIFY(!legacySummary.value(QStringLiteral("found")).toBool());
+    QVERIFY(legacySummary.value(QStringLiteral("stale")).toBool());
+    QVERIFY(!bridge.loadCachedTrack(audioPath));
+    QVERIFY(!analysis.hasResult());
+    QCOMPARE(bridge.cachedTrackCount(), 0);
+
+    // Persisting fresh payload stores content_hash and reopens cleanly.
+    QVERIFY(bridge.cacheTrackPayload(audioPath, payload));
+    QVERIFY(bridge.cachedTrackSummary(audioPath).value(QStringLiteral("found")).toBool());
+    QVERIFY(bridge.loadCachedTrack(audioPath));
+    QVERIFY(analysis.hasResult());
+    QCOMPARE(analysis.camelot(), QStringLiteral("8A"));
   }
 #endif
 };

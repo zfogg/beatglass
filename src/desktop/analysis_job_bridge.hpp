@@ -92,12 +92,14 @@ public:
   Q_INVOKABLE bool submitSelectedFile(const QString& path);
   /** Force a fresh musical intelligence analysis for path, bypassing any cached entry. */
   Q_INVOKABLE bool reanalyzeSelectedFile(const QString& path);
-  /** Fast O(1) lookup of cached BPM, key, Camelot, duration, and freshness for one library row. */
+  /** Fast O(1) stat + SQLite lookup of cached BPM, key, Camelot, duration, and freshness for one library row (never hashes file bytes). */
   Q_INVOKABLE QVariantMap cachedTrackSummary(const QString& path) const;
-  /** Hydrate AnalysisPresentation and VisualizationPresentationBridge instantly from cache. */
+  /** Validate persisted SHA-256 content identity for path and hydrate AnalysisPresentation and VisualizationPresentationBridge from cache. */
   Q_INVOKABLE bool loadCachedTrack(const QString& path);
-  /** Persist a real serialized TrackAnalysisResult JSON payload into the SQLite track cache. */
+  /** Persist a real serialized TrackAnalysisResult JSON payload and SHA-256 content identity into the SQLite track cache. */
   bool cacheTrackPayload(const QString& path, const QString& rawPayload);
+  /** Number of selected-track content-hash validations performed by cache reopen calls (diagnostic for tests). */
+  std::uint64_t cacheContentHashChecks() const noexcept;
   /** Return deterministic Camelot wheel sort index (1..24, or 999 for unknown) for Library sorting. */
   Q_INVOKABLE int camelotSortIndex(const QString& keyOrCamelot) const;
   /** Fingerprint and queue a bounded batch of selected local files. */
@@ -147,6 +149,7 @@ private:
   struct TrackCacheStore;
   struct SubmittedRequest;
   void setStatus();
+  bool loadCachedTrackInternal(const QString& path, std::string* computedDigest);
   void handleCompletedRequest(const SubmittedRequest& req, const QString& rawPayload,
                               const QString& displayedText, bool fileUnchanged);
   void publishTrackToPresentation(const beatglass::TrackAnalysisResult& track);

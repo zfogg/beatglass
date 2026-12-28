@@ -2,6 +2,7 @@
 #include "analysis_presentation.hpp"
 #include "visualization_presentation_bridge.hpp"
 #include "beatglass/core/harmony.hpp"
+#include "beatglass/core/telemetry.hpp"
 #include "beatglass/core/track_analysis_codec.hpp"
 #include "beatglass/library/detail/file_fingerprint.hpp"
 #include "beatglass/library/file_analysis_operation.hpp"
@@ -9,6 +10,7 @@
 #include <QFileInfo>
 #include <sqlite3.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -87,7 +89,15 @@ beatglass::VisualizationFrame buildVisFrame(const beatglass::TrackAnalysisResult
 } // namespace
 
 struct AnalysisJobBridge::TrackCacheStore {
+  struct ValidatedPayload {
+    QString payload;
+    bool invalidated{false};
+    bool refreshed_hint{false};
+    std::string computed_digest;
+  };
+
   mutable std::mutex mutex;
+  mutable std::atomic<std::uint64_t> content_hash_checks{0};
   sqlite3* db{nullptr};
 
   ~TrackCacheStore() { close(); }
@@ -117,6 +127,7 @@ struct AnalysisJobBridge::TrackCacheStore {
         "  path TEXT PRIMARY KEY,"
         "  size_bytes INTEGER NOT NULL,"
         "  modified_ms INTEGER NOT NULL,"
+        "  content_hash TEXT NOT NULL DEFAULT '',"
         "  engine_version TEXT NOT NULL,"
         "  config_id TEXT NOT NULL,"
         "  bpm REAL,"
@@ -133,12 +144,34 @@ struct AnalysisJobBridge::TrackCacheStore {
       db = nullptr;
       return false;
     }
+    // Migrate pre-existing track_cache tables that lacked content_hash.
+    bool has_content_hash = false;
+    sqlite3_stmt* info_stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA table_info(track_cache);", -1, &info_stmt, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(info_stmt) == SQLITE_ROW) {
+        const auto* col_name = reinterpret_cast<const char*>(sqlite3_column_text(info_stmt, 1));
+        if (col_name && std::string_view(col_name) == "content_hash") {
+          has_content_hash = true;
+          break;
+        }
+      }
+      sqlite3_finalize(info_stmt);
+    }
+    if (!has_content_hash) {
+      if (sqlite3_exec(db, "ALTER TABLE track_cache ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';",
+                       nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_close(db);
+        db = nullptr;
+        return false;
+      }
+    }
     return true;
   }
 
   bool put(const QString& path, const FileStat& expected_stat,
+           const QString& expected_content_hash,
            const beatglass::TrackAnalysisResult& track, const QString& payload) {
-    if (path.isEmpty() || payload.isEmpty()) return false;
+    if (path.isEmpty() || payload.isEmpty() || expected_content_hash.isEmpty()) return false;
     if (!expected_stat.exists) return false;
     // Re-verify the file has not changed between pre-decode stat and cache commit.
     const auto post_stat = statFile(path);
@@ -150,11 +183,12 @@ struct AnalysisJobBridge::TrackCacheStore {
     std::lock_guard<std::mutex> lock(mutex);
     if (!db) return false;
     const char* sql =
-        "INSERT INTO track_cache(path,size_bytes,modified_ms,engine_version,config_id,"
+        "INSERT INTO track_cache(path,size_bytes,modified_ms,content_hash,engine_version,config_id,"
         "bpm,key_label,short_key,camelot,uncertainty,duration_seconds,format,payload) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(path) DO UPDATE SET "
         "size_bytes=excluded.size_bytes,modified_ms=excluded.modified_ms,"
+        "content_hash=excluded.content_hash,"
         "engine_version=excluded.engine_version,config_id=excluded.config_id,"
         "bpm=excluded.bpm,key_label=excluded.key_label,short_key=excluded.short_key,"
         "camelot=excluded.camelot,uncertainty=excluded.uncertainty,"
@@ -162,6 +196,7 @@ struct AnalysisJobBridge::TrackCacheStore {
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     const QByteArray p_utf8 = path.toUtf8();
+    const QByteArray hash_utf8 = expected_content_hash.toUtf8();
     const QByteArray payload_utf8 = payload.toUtf8();
     const std::string key_label = track.track_key.key ? track.track_key.key->label : std::string{};
     const std::string short_key = track.track_key.key ? track.track_key.key->short_label : std::string{};
@@ -170,22 +205,24 @@ struct AnalysisJobBridge::TrackCacheStore {
     sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 2, expected_stat.size_bytes);
     sqlite3_bind_int64(stmt, 3, expected_stat.modified_ms);
-    sqlite3_bind_text(stmt, 4, track.engine_version.c_str(), static_cast<int>(track.engine_version.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 5, track.configuration_id.c_str(), static_cast<int>(track.configuration_id.size()), SQLITE_TRANSIENT);
-    if (track.bpm && std::isfinite(*track.bpm)) sqlite3_bind_double(stmt, 6, *track.bpm);
-    else sqlite3_bind_null(stmt, 6);
-    sqlite3_bind_text(stmt, 7, key_label.c_str(), static_cast<int>(key_label.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 8, short_key.c_str(), static_cast<int>(short_key.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 9, camelot.c_str(), static_cast<int>(camelot.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 10, unc.c_str(), static_cast<int>(unc.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_double(stmt, 11, track.duration_seconds);
-    sqlite3_bind_text(stmt, 12, track.format.c_str(), static_cast<int>(track.format.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 13, payload_utf8.constData(), payload_utf8.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, hash_utf8.constData(), hash_utf8.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, track.engine_version.c_str(), static_cast<int>(track.engine_version.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 6, track.configuration_id.c_str(), static_cast<int>(track.configuration_id.size()), SQLITE_TRANSIENT);
+    if (track.bpm && std::isfinite(*track.bpm)) sqlite3_bind_double(stmt, 7, *track.bpm);
+    else sqlite3_bind_null(stmt, 7);
+    sqlite3_bind_text(stmt, 8, key_label.c_str(), static_cast<int>(key_label.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, short_key.c_str(), static_cast<int>(short_key.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 10, camelot.c_str(), static_cast<int>(camelot.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 11, unc.c_str(), static_cast<int>(unc.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 12, track.duration_seconds);
+    sqlite3_bind_text(stmt, 13, track.format.c_str(), static_cast<int>(track.format.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 14, payload_utf8.constData(), payload_utf8.size(), SQLITE_TRANSIENT);
     const bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
     return ok;
   }
 
+  // O(1) stat + SQLite summary for library listing/sorting; intentionally never hashes file bytes.
   QVariantMap summary(const QString& path) const {
     QVariantMap out;
     out.insert(QStringLiteral("found"), false);
@@ -195,7 +232,7 @@ struct AnalysisJobBridge::TrackCacheStore {
     std::lock_guard<std::mutex> lock(mutex);
     if (!db) return out;
     const char* sql =
-        "SELECT size_bytes,modified_ms,engine_version,config_id,bpm,key_label,short_key,camelot,"
+        "SELECT size_bytes,modified_ms,content_hash,engine_version,config_id,bpm,key_label,short_key,camelot,"
         "uncertainty,duration_seconds,format FROM track_cache WHERE path=?;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
@@ -204,17 +241,20 @@ struct AnalysisJobBridge::TrackCacheStore {
     if (sqlite3_step(stmt) == SQLITE_ROW) {
       const auto cached_size = sqlite3_column_int64(stmt, 0);
       const auto cached_mtime = sqlite3_column_int64(stmt, 1);
-      const char* eng = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-      const char* cfg = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+      const char* hash = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+      const char* eng = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+      const char* cfg = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+      const bool has_hash = hash && hash[0] != '\0';
       const bool version_ok = eng && cfg &&
           std::string_view(eng) == kDefaultEngineVersion &&
           std::string_view(cfg) == kDefaultConfigId;
-      const bool fresh = st.exists && version_ok && cached_size == st.size_bytes && cached_mtime == st.modified_ms;
+      const bool fresh = st.exists && version_ok && has_hash &&
+          cached_size == st.size_bytes && cached_mtime == st.modified_ms;
       out.insert(QStringLiteral("found"), fresh);
       out.insert(QStringLiteral("stale"), !fresh);
       if (fresh) {
-        if (sqlite3_column_type(stmt, 4) != SQLITE_NULL) {
-          out.insert(QStringLiteral("bpm"), sqlite3_column_double(stmt, 4));
+        if (sqlite3_column_type(stmt, 5) != SQLITE_NULL) {
+          out.insert(QStringLiteral("bpm"), sqlite3_column_double(stmt, 5));
         } else {
           out.insert(QStringLiteral("bpm"), 0.0);
         }
@@ -222,48 +262,136 @@ struct AnalysisJobBridge::TrackCacheStore {
           const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, idx));
           return t ? QString::fromUtf8(t) : QString{};
         };
-        out.insert(QStringLiteral("key"), str_col(5));
-        out.insert(QStringLiteral("shortKey"), str_col(6));
-        out.insert(QStringLiteral("camelot"), str_col(7));
-        out.insert(QStringLiteral("uncertainty"), str_col(8));
-        out.insert(QStringLiteral("durationSeconds"), sqlite3_column_double(stmt, 9));
-        out.insert(QStringLiteral("format"), str_col(10));
+        out.insert(QStringLiteral("key"), str_col(6));
+        out.insert(QStringLiteral("shortKey"), str_col(7));
+        out.insert(QStringLiteral("camelot"), str_col(8));
+        out.insert(QStringLiteral("uncertainty"), str_col(9));
+        out.insert(QStringLiteral("durationSeconds"), sqlite3_column_double(stmt, 10));
+        out.insert(QStringLiteral("format"), str_col(11));
       }
     }
     sqlite3_finalize(stmt);
     return out;
   }
 
-  QString payload(const QString& path) const {
-    if (path.isEmpty()) return {};
-    const auto st = statFile(path);
-    if (!st.exists) return {};
+  // Validate persisted SHA-256 content identity before trusting a cached payload on reopen.
+  ValidatedPayload loadValidatedPayload(const QString& path) {
+    ValidatedPayload out;
+    if (path.isEmpty()) return out;
+    const auto st_before = statFile(path);
+    if (!st_before.exists) return out;
+
+    bool has_row = false;
+    std::int64_t cached_size = 0;
+    std::int64_t cached_mtime = 0;
+    std::string cached_hash;
+    std::string cached_engine;
+    std::string cached_config;
+    QString cached_payload;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!db) return out;
+      const char* sql =
+          "SELECT size_bytes,modified_ms,content_hash,engine_version,config_id,payload FROM track_cache WHERE path=?;";
+      sqlite3_stmt* stmt = nullptr;
+      if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
+      const QByteArray p_utf8 = path.toUtf8();
+      sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
+      if (sqlite3_step(stmt) == SQLITE_ROW) {
+        has_row = true;
+        cached_size = sqlite3_column_int64(stmt, 0);
+        cached_mtime = sqlite3_column_int64(stmt, 1);
+        if (const auto* h = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2))) cached_hash = h;
+        if (const auto* e = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3))) cached_engine = e;
+        if (const auto* c = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4))) cached_config = c;
+        const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5));
+        const int n = sqlite3_column_bytes(stmt, 5);
+        if (p && n > 0) cached_payload = QString::fromUtf8(p, n);
+      }
+      sqlite3_finalize(stmt);
+    }
+
+    if (!has_row) {
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+
+    const bool version_ok =
+        cached_engine == kDefaultEngineVersion && cached_config == kDefaultConfigId;
+    if (!version_ok || cached_hash.empty() || cached_payload.isEmpty()) {
+      evictRow(path, cached_hash);
+      out.invalidated = true;
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+
+    // Fast lossless reject: a file whose byte size already differs cannot match the persisted SHA-256.
+    if (cached_size != st_before.size_bytes) {
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+
+    // Validate selected track's SHA-256 content identity outside the SQLite lock.
+    content_hash_checks.fetch_add(1, std::memory_order_relaxed);
+    const auto fp = beatglass::library_detail::fingerprint_file(path.toStdString());
+    if (fp.status != beatglass::library_detail::FingerprintStatus::ok || fp.digest.empty()) {
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+    out.computed_digest = fp.digest;
+
+    const auto st_after = statFile(path);
+    if (!st_after.exists ||
+        st_after.size_bytes != st_before.size_bytes ||
+        static_cast<std::uintmax_t>(st_after.size_bytes) != fp.size) {
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+
+    if (fp.digest != cached_hash) {
+      // Content changed (even if size and mtime matched): evict stale cache row.
+      evictRow(path, cached_hash);
+      out.invalidated = true;
+      beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_misses, 1.0);
+      return out;
+    }
+
+    // Content identity verified. Refresh stored mtime hint if the file was touched without modifying bytes.
+    if (cached_mtime != st_after.modified_ms) {
+      updateModifiedHint(path, cached_hash, st_after.modified_ms);
+      out.refreshed_hint = true;
+    }
+
+    beatglass::telemetry::record_metric(beatglass::telemetry::MetricId::library_cache_hits, 1.0);
+    out.payload = std::move(cached_payload);
+    return out;
+  }
+
+  void evictRow(const QString& path, const std::string& expected_hash) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!db) return {};
-    const char* sql =
-        "SELECT size_bytes,modified_ms,engine_version,config_id,payload FROM track_cache WHERE path=?;";
+    if (!db) return;
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return {};
+    if (sqlite3_prepare_v2(db, "DELETE FROM track_cache WHERE path=? AND content_hash=?;",
+                           -1, &stmt, nullptr) != SQLITE_OK) return;
     const QByteArray p_utf8 = path.toUtf8();
     sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
-    QString result;
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-      const auto cached_size = sqlite3_column_int64(stmt, 0);
-      const auto cached_mtime = sqlite3_column_int64(stmt, 1);
-      const char* eng = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-      const char* cfg = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
-      const bool fresh = eng && cfg &&
-          std::string_view(eng) == kDefaultEngineVersion &&
-          std::string_view(cfg) == kDefaultConfigId &&
-          cached_size == st.size_bytes && cached_mtime == st.modified_ms;
-      if (fresh) {
-        const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
-        const int n = sqlite3_column_bytes(stmt, 4);
-        if (p && n > 0) result = QString::fromUtf8(p, n);
-      }
-    }
+    sqlite3_bind_text(stmt, 2, expected_hash.c_str(), static_cast<int>(expected_hash.size()), SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    return result;
+  }
+
+  void updateModifiedHint(const QString& path, const std::string& expected_hash, std::int64_t modified_ms) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!db) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "UPDATE track_cache SET modified_ms=? WHERE path=? AND content_hash=?;",
+                           -1, &stmt, nullptr) != SQLITE_OK) return;
+    const QByteArray p_utf8 = path.toUtf8();
+    sqlite3_bind_int64(stmt, 1, modified_ms);
+    sqlite3_bind_text(stmt, 2, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, expected_hash.c_str(), static_cast<int>(expected_hash.size()), SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
   }
 
   int count() const {
@@ -333,12 +461,26 @@ QVariantMap AnalysisJobBridge::cachedTrackSummary(const QString& path) const {
   return cache_store_ ? cache_store_->summary(path) : QVariantMap{};
 }
 
+std::uint64_t AnalysisJobBridge::cacheContentHashChecks() const noexcept {
+  return cache_store_ ? cache_store_->content_hash_checks.load(std::memory_order_relaxed) : 0;
+}
+
 bool AnalysisJobBridge::cacheTrackPayload(const QString& path, const QString& rawPayload) {
   if (path.isEmpty() || rawPayload.isEmpty() || !cache_store_ || !cache_store_->db) return false;
   const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
   if (!parsed) return false;
-  const auto st = statFile(path);
-  if (!cache_store_->put(path, st, *parsed, rawPayload)) return false;
+  const auto st_before = statFile(path);
+  if (!st_before.exists) return false;
+  const auto fp = beatglass::library_detail::fingerprint_file(path.toStdString());
+  if (fp.status != beatglass::library_detail::FingerprintStatus::ok || fp.digest.empty()) return false;
+  const auto st_after = statFile(path);
+  if (!st_after.exists ||
+      st_after.size_bytes != st_before.size_bytes ||
+      st_after.modified_ms != st_before.modified_ms ||
+      static_cast<std::uintmax_t>(st_after.size_bytes) != fp.size) {
+    return false;
+  }
+  if (!cache_store_->put(path, st_after, QString::fromStdString(fp.digest), *parsed, rawPayload)) return false;
   emit trackCacheUpdated(path);
   emit cacheChanged();
   return true;
@@ -370,8 +512,9 @@ void AnalysisJobBridge::handleCompletedRequest(const SubmittedRequest& req,
 
   // Persist strictly under the immutable submitted request path, only if the source file
   // was verified unchanged between submission and decode completion.
-  if (parsed && fileUnchanged && cache_store_ && !req.path.isEmpty() && req.pre_stat.exists) {
-    if (cache_store_->put(req.path, req.pre_stat, *parsed, rawPayload)) {
+  if (parsed && fileUnchanged && cache_store_ && !req.path.isEmpty() &&
+      req.pre_stat.exists && !req.content_hash.isEmpty()) {
+    if (cache_store_->put(req.path, req.pre_stat, req.content_hash, *parsed, rawPayload)) {
       emit cacheChanged();
       emit trackCacheUpdated(req.path);
     }
@@ -406,11 +549,18 @@ void AnalysisJobBridge::handleCompletedRequest(const SubmittedRequest& req,
   }
 }
 
-bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
+bool AnalysisJobBridge::loadCachedTrackInternal(const QString& path, std::string* computedDigest) {
   if (!cache_store_ || path.isEmpty()) return false;
-  const QString payload = cache_store_->payload(path);
-  if (payload.isEmpty()) return false;
-  const auto parsed = beatglass::deserialize_track_analysis_json(payload.toStdString());
+  const auto lookup = cache_store_->loadValidatedPayload(path);
+  if (computedDigest && !lookup.computed_digest.empty()) {
+    *computedDigest = lookup.computed_digest;
+  }
+  if (lookup.invalidated || lookup.refreshed_hint) {
+    emit cacheChanged();
+    emit trackCacheUpdated(path);
+  }
+  if (lookup.payload.isEmpty()) return false;
+  const auto parsed = beatglass::deserialize_track_analysis_json(lookup.payload.toStdString());
   if (!parsed) return false;
   // Advance generation and detach polling for any previous track's in-flight job so
   // its completion can cache safely under its own path without clobbering this track.
@@ -426,13 +576,17 @@ bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
     analysisMode_ = QStringLiteral("offline");
     emit provenanceChanged();
   }
-  const auto displayed = displayedResult(payload.toStdString());
+  const auto displayed = displayedResult(lookup.payload.toStdString());
   result_ = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
   emit resultChanged();
   status_ = QStringLiteral("Complete");
   emit statusChanged();
   publishTrackToPresentation(*parsed);
   return true;
+}
+
+bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
+  return loadCachedTrackInternal(path, nullptr);
 }
 
 bool AnalysisJobBridge::submitFile(const QString& path, const QString& contentHash,
@@ -449,7 +603,13 @@ bool AnalysisJobBridge::submitFile(const QString& path, const QString& contentHa
 
 bool AnalysisJobBridge::submitSelectedFile(const QString& path) {
   if (path.isEmpty()) return false;
-  if (loadCachedTrack(path)) return true;
+  std::string digest;
+  if (loadCachedTrackInternal(path, &digest)) return true;
+  if (!digest.empty()) {
+    return submitFile(path, QString::fromStdString(digest),
+                      QString::fromLatin1(kDefaultEngineVersion),
+                      QString::fromLatin1(kDefaultConfigId));
+  }
   return reanalyzeSelectedFile(path);
 }
 
@@ -505,6 +665,12 @@ std::shared_ptr<beatglass::library::RetryableAnalysis> AnalysisJobBridge::submit
   req->content_hash = QString::fromStdString(op.identity.content_hash);
   req->generation = generation;
   req->pre_stat = statFile(sourcePath);
+  if (req->pre_stat.exists && req->content_hash.isEmpty()) {
+    const auto fp = beatglass::library_detail::fingerprint_file(sourcePath.toStdString());
+    if (fp.status == beatglass::library_detail::FingerprintStatus::ok) {
+      req->content_hash = QString::fromStdString(fp.digest);
+    }
+  }
   req->verify_file_identity = req->pre_stat.exists;
   req->is_batch = false;
 
