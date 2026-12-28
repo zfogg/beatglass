@@ -1,20 +1,34 @@
 #pragma once
+#include <QString>
+#include <QStringList>
+#include <cstdint>
+#include <vector>
+
+/** Non-zero when ``--screenshot`` and ``--screenshot-overlay`` CLI capture is compiled in.
+ * Enabled in Debug builds (``!defined(NDEBUG)``) and disabled in ``Release``/``RelWithDebInfo``/``MinSizeRel``. */
+#if !defined(BEATGLASS_SCREENSHOT_CLI_ENABLED)
+#if !defined(NDEBUG)
+#define BEATGLASS_SCREENSHOT_CLI_ENABLED 1
+#else
+#define BEATGLASS_SCREENSHOT_CLI_ENABLED 0
+#endif
+#endif
+
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
-#include <QString>
-#include <QStringList>
 #include <QTimer>
-#include <cstdint>
 #include <functional>
-#include <vector>
 
 class QImage;
 class QQuickWindow;
+#endif
 
 namespace beatglass::desktop {
-/** Operating-system family used for default screenshot directory selection. */
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+/** Operating-system family used for default screenshot directory selection (Debug builds only). */
 enum class ScreenshotPlatform {
   Linux,
   Windows,
@@ -22,13 +36,13 @@ enum class ScreenshotPlatform {
   Other,
 };
 
-/** Window targeted by a ``--screenshot`` or ``--screenshot-overlay`` capture request. */
+/** Window targeted by a ``--screenshot`` or ``--screenshot-overlay`` capture request (Debug builds only). */
 enum class ScreenshotTarget {
   MainWindow,
   Overlay,
 };
 
-/** Parsed CLI request for a single desktop screenshot occurrence. */
+/** Parsed CLI request for a single desktop screenshot occurrence (Debug builds only). */
 struct ScreenshotRequest {
   /** Window to capture (``MainWindow`` for ``--screenshot``, ``Overlay`` for ``--screenshot-overlay``). */
   ScreenshotTarget target{ScreenshotTarget::MainWindow};
@@ -39,30 +53,55 @@ struct ScreenshotRequest {
   /** True when a delay argument was explicitly provided on the command line. */
   bool has_delay{false};
 };
+#endif
 
 /** Parsed command-line options accepted by ``beatglass-desktop``.
- * Unrecognized arguments are ignored so Qt continues to consume its own options. */
+ * Unrecognized arguments are ignored so Qt continues to consume its own options.
+ * ``--screenshot`` and ``--screenshot-overlay`` are accepted in Debug builds only and fail fast in
+ * ``Release``/``RelWithDebInfo``/``MinSizeRel`` builds. */
 struct DesktopCliOptions {
   /** True when ``--help`` or ``-h`` was requested. */
   bool show_help{false};
   /** First ``--database`` path provided, or empty for the default storage path. */
   QString database_path;
-  /** All ``--screenshot`` and ``--screenshot-overlay`` entries in command-line order. */
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+  /** All ``--screenshot`` and ``--screenshot-overlay`` entries in command-line order (Debug builds only). */
   std::vector<ScreenshotRequest> screenshots;
-  /** Non-empty when a Beatglass option or delay syntax is malformed. */
+#endif
+  /** Non-empty when a Beatglass option, delay syntax, or non-Debug screenshot flag is rejected. */
   QString error;
 
-  /** Return true when at least one screenshot capture was requested. */
-  bool has_screenshot_request() const noexcept { return !screenshots.empty(); }
+  /** Return true when at least one screenshot capture was requested (always false in non-Debug builds). */
+  bool has_screenshot_request() const noexcept {
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+    return !screenshots.empty();
+#else
+    return false;
+#endif
+  }
 
-  /** Return true when at least one screenshot targets ``target``. */
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
+  /** Return true when at least one screenshot targets ``target`` (Debug builds only). */
   bool has_target(ScreenshotTarget target) const noexcept {
     for (const auto& req : screenshots) {
       if (req.target == target) return true;
     }
     return false;
   }
+#endif
 };
+
+/** Parse ``beatglass-desktop`` CLI arguments (``args[0]`` is the executable name).
+ * In Debug builds, handles ``--screenshot`` and ``--screenshot-overlay`` through one shared parser supporting
+ * optional path and ``MM:SS.F`` delay arguments and repeated occurrences. In non-Debug builds (``NDEBUG``),
+ * rejects ``--screenshot`` and ``--screenshot-overlay`` with a diagnostic error. Pure function with no I/O. */
+DesktopCliOptions parse_desktop_cli(const QStringList& args);
+
+/** Return human-readable usage text for ``beatglass-desktop``.
+ * Documents ``--screenshot`` and ``--screenshot-overlay`` in Debug builds only. */
+QString desktop_cli_usage(const QString& program_name = QStringLiteral("beatglass-desktop"));
+
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 
 /** Injectable runtime context for deterministic screenshot destination resolution.
  * All callbacks run synchronously on the caller's thread and must not block indefinitely. */
@@ -147,16 +186,8 @@ struct ScreenshotCapturePlan {
  * seconds ``>= 60``, negative values, or integer overflow. */
 bool parse_screenshot_delay_ns(const QString& text, std::int64_t* delay_ns_out, QString* error = nullptr);
 
-/** Format a non-negative nanosecond delay as ``MM:SS.F`` for diagnostics. */
+/** Format a non-negative nanosecond delay as ``MM:SS.F`` for diagnostics (Debug builds only). */
 QString format_screenshot_delay(std::int64_t delay_ns);
-
-/** Parse ``beatglass-desktop`` CLI arguments (``args[0]`` is the executable name).
- * Handles both ``--screenshot`` and ``--screenshot-overlay`` through one shared parser supporting
- * optional path and ``MM:SS.F`` delay arguments and repeated occurrences. Pure function with no I/O. */
-DesktopCliOptions parse_desktop_cli(const QStringList& args);
-
-/** Return human-readable usage text for ``beatglass-desktop``. */
-QString desktop_cli_usage(const QString& program_name = QStringLiteral("beatglass-desktop"));
 
 /** Probe the active process environment, standard paths, OS family, and terminal state.
  * Must be called after ``QGuiApplication`` is constructed when relying on Qt standard paths. */
@@ -251,4 +282,5 @@ private:
   bool schedule_started_{false};
   bool finished_{false};
 };
+#endif // BEATGLASS_SCREENSHOT_CLI_ENABLED
 } // namespace beatglass::desktop

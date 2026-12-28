@@ -1,4 +1,6 @@
 #include "screenshot_cli.hpp"
+#include <QtTest/QtTest>
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
@@ -11,11 +13,14 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-#include <QtTest/QtTest>
 #include <cstdint>
 #include <memory>
+#endif
 
 using beatglass::desktop::DesktopCliOptions;
+using beatglass::desktop::desktop_cli_usage;
+using beatglass::desktop::parse_desktop_cli;
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 using beatglass::desktop::ScreenshotCapturePlan;
 using beatglass::desktop::ScreenshotCaptureSession;
 using beatglass::desktop::ScreenshotEnvironment;
@@ -23,10 +28,8 @@ using beatglass::desktop::ScreenshotPlatform;
 using beatglass::desktop::ScreenshotTarget;
 using beatglass::desktop::capture_window_png;
 using beatglass::desktop::default_screenshot_filename;
-using beatglass::desktop::desktop_cli_usage;
 using beatglass::desktop::format_screenshot_delay;
 using beatglass::desktop::is_usable_shell_cwd;
-using beatglass::desktop::parse_desktop_cli;
 using beatglass::desktop::parse_screenshot_delay_ns;
 using beatglass::desktop::resolve_screenshot_path;
 using beatglass::desktop::resolve_screenshot_schedule;
@@ -67,10 +70,12 @@ std::unique_ptr<QQuickWindow> create_test_qml_window(QQmlEngine& engine,
   return std::unique_ptr<QQuickWindow>(window);
 }
 } // namespace
+#endif // BEATGLASS_SCREENSHOT_CLI_ENABLED
 
 class ScreenshotCliTest final : public QObject {
   Q_OBJECT
 private slots:
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
   void parsesScreenshotDelayFormatsAndRejectsInvalidSyntax() {
     struct ValidCase {
       const char* input;
@@ -729,6 +734,48 @@ private slots:
     QVERIFY(!args.at(0).toBool());
     QVERIFY(!args.at(2).toString().isEmpty());
   }
+#else
+  void rejectsScreenshotFlagsInNonDebugBuildsAndPreservesDatabaseAndHelp() {
+    for (const QStringList& argv : QList<QStringList>{
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("foo.png")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot=foo.png")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot"), QStringLiteral("00:01.00")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot-overlay")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot-overlay"), QStringLiteral("bar.png")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot-overlay=bar.png")},
+             {QStringLiteral("beatglass-desktop"), QStringLiteral("--screenshot-overlay"), QStringLiteral("00:01.00")},
+         }) {
+      const auto opts = parse_desktop_cli(argv);
+      QVERIFY2(!opts.error.isEmpty(), qPrintable(argv.join(QLatin1Char(' '))));
+      QVERIFY2(opts.error.contains(QStringLiteral("debug builds")), qPrintable(opts.error));
+      QVERIFY(!opts.has_screenshot_request());
+    }
+
+    const auto dbOpts = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                           QStringLiteral("--database"),
+                                           QStringLiteral("/tmp/bg.sqlite")});
+    QVERIFY(dbOpts.error.isEmpty());
+    QCOMPARE(dbOpts.database_path, QStringLiteral("/tmp/bg.sqlite"));
+    QVERIFY(!dbOpts.has_screenshot_request());
+
+    const auto helpOpts = parse_desktop_cli({QStringLiteral("beatglass-desktop"), QStringLiteral("--help")});
+    QVERIFY(helpOpts.error.isEmpty());
+    QVERIFY(helpOpts.show_help);
+    const QString usage = desktop_cli_usage();
+    QVERIFY(usage.contains(QStringLiteral("--database")));
+    QVERIFY(usage.contains(QStringLiteral("--help")));
+    QVERIFY(!usage.contains(QStringLiteral("--screenshot")));
+    QVERIFY(!usage.contains(QStringLiteral("--screenshot-overlay")));
+
+    const auto passthrough = parse_desktop_cli({QStringLiteral("beatglass-desktop"),
+                                                QStringLiteral("--"),
+                                                QStringLiteral("--screenshot"),
+                                                QStringLiteral("ignored.png")});
+    QVERIFY(passthrough.error.isEmpty());
+    QVERIFY(!passthrough.has_screenshot_request());
+  }
+#endif // BEATGLASS_SCREENSHOT_CLI_ENABLED
 };
 
 QTEST_MAIN(ScreenshotCliTest)

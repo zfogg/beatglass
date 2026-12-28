@@ -501,6 +501,8 @@ if(BEATGLASS_BUILD_DESKTOP)
     src/desktop/screenshot_cli.hpp
     src/desktop/platform/tty.hpp)
   target_compile_features(beatglass_desktop_screenshot PUBLIC cxx_std_20)
+  target_compile_definitions(beatglass_desktop_screenshot PUBLIC
+    BEATGLASS_SCREENSHOT_CLI_ENABLED=$<IF:$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>,0,1>)
   target_include_directories(beatglass_desktop_screenshot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/desktop)
   target_link_libraries(beatglass_desktop_screenshot PUBLIC Qt6::Core Qt6::Gui Qt6::Quick)
   if(WIN32)

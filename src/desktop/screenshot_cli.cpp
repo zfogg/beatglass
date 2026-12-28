@@ -1,4 +1,5 @@
 #include "screenshot_cli.hpp"
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 #include "platform/tty.hpp"
 #include <QDir>
 #include <QFileInfo>
@@ -13,8 +14,10 @@
 #include <algorithm>
 #include <limits>
 #include <utility>
+#endif
 
 namespace beatglass::desktop {
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 namespace {
 constexpr std::int64_t kNsPerSecond = 1'000'000'000LL;
 constexpr std::int64_t kNsPerMinute = 60LL * kNsPerSecond;
@@ -420,6 +423,7 @@ QString format_screenshot_delay(std::int64_t delay_ns) {
       .arg(seconds, 2, 10, QLatin1Char('0'))
       .arg(frac);
 }
+#endif // BEATGLASS_SCREENSHOT_CLI_ENABLED
 
 DesktopCliOptions parse_desktop_cli(const QStringList& args) {
   DesktopCliOptions opts;
@@ -449,17 +453,29 @@ DesktopCliOptions parse_desktop_cli(const QStringList& args) {
       }
       continue;
     }
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
     if (parse_screenshot_flag_entry(args, i, ScreenshotTarget::MainWindow, opts) ||
         parse_screenshot_flag_entry(args, i, ScreenshotTarget::Overlay, opts)) {
       if (!opts.error.isEmpty()) return opts;
       continue;
     }
+#else
+    if (arg == QStringLiteral("--screenshot") || arg.startsWith(QStringLiteral("--screenshot="))) {
+      opts.error = QStringLiteral("--screenshot is only available in debug builds");
+      return opts;
+    }
+    if (arg == QStringLiteral("--screenshot-overlay") || arg.startsWith(QStringLiteral("--screenshot-overlay="))) {
+      opts.error = QStringLiteral("--screenshot-overlay is only available in debug builds");
+      return opts;
+    }
+#endif
   }
   return opts;
 }
 
 QString desktop_cli_usage(const QString& program_name) {
   const QString prog = program_name.isEmpty() ? QStringLiteral("beatglass-desktop") : program_name;
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
   return QStringLiteral(
              "Usage: %1 [--help] [--database <path>] [--screenshot [<path>] [<MM:SS.F>]]... "
              "[--screenshot-overlay [<path>] [<MM:SS.F>]]... [Qt options...]\n"
@@ -468,21 +484,32 @@ QString desktop_cli_usage(const QString& program_name) {
              "  -h, --help                     Print this help message and exit.\n"
              "  --database <path>              Select the SQLite storage path (first occurrence wins).\n"
              "  --screenshot [<path>] [<MM:SS.F>]\n"
-             "                                 Capture the main desktop window as PNG, print each saved path,\n"
-             "                                 and exit. May be repeated with unique output paths and unique\n"
-             "                                 MM:SS.F delays (minutes:seconds.fractional-seconds, 1-9 digits,\n"
-             "                                 e.g. 00:00.00 or 00:02.50). Also accepts --screenshot=<path>\n"
-             "                                 [<MM:SS.F>] and --screenshot <MM:SS.F>. Only .png output is\n"
-             "                                 supported (.png is appended when omitted). Defaults to the\n"
-             "                                 shell current working directory or the OS screenshots folder.\n"
+             "                                 [Debug builds only] Capture the main desktop window as PNG,\n"
+             "                                 print each saved path, and exit. May be repeated with unique\n"
+             "                                 output paths and unique MM:SS.F delays (minutes:seconds.\n"
+             "                                 fractional-seconds, 1-9 digits, e.g. 00:00.00 or 00:02.50).\n"
+             "                                 Also accepts --screenshot=<path> [<MM:SS.F>] and\n"
+             "                                 --screenshot <MM:SS.F>. Only .png output is supported\n"
+             "                                 (.png is appended when omitted). Defaults to the shell\n"
+             "                                 current working directory or the OS screenshots folder.\n"
              "  --screenshot-overlay [<path>] [<MM:SS.F>]\n"
-             "                                 Show and capture the DJ overlay window as PNG using the exact\n"
-             "                                 same path, delay, repeat, and .png-only rules as --screenshot.\n"
-             "                                 May be combined with --screenshot (including at the same delay\n"
-             "                                 into distinct files).\n")
+             "                                 [Debug builds only] Show and capture the DJ overlay window\n"
+             "                                 as PNG using the exact same path, delay, repeat, and .png-only\n"
+             "                                 rules as --screenshot. May be combined with --screenshot\n"
+             "                                 (including at the same delay into distinct files).\n")
       .arg(prog);
+#else
+  return QStringLiteral(
+             "Usage: %1 [--help] [--database <path>] [Qt options...]\n"
+             "\n"
+             "Options:\n"
+             "  -h, --help                     Print this help message and exit.\n"
+             "  --database <path>              Select the SQLite storage path (first occurrence wins).\n")
+      .arg(prog);
+#endif
 }
 
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
 ScreenshotEnvironment capture_runtime_environment() {
   ScreenshotEnvironment env;
   env.is_tty = beatglass::platform::is_standard_io_tty();
@@ -842,4 +869,5 @@ void ScreenshotCaptureSession::completeSession() {
   if (shot_timer_) shot_timer_->stop();
   emit finished(first_error_.isEmpty(), saved_paths_, first_error_);
 }
+#endif // BEATGLASS_SCREENSHOT_CLI_ENABLED
 } // namespace beatglass::desktop

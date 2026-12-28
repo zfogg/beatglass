@@ -35,10 +35,15 @@ int main(int argc, char** argv) {
     rawArgs.append(QString::fromLocal8Bit(argv[i]));
   }
   const auto preCli = beatglass::desktop::parse_desktop_cli(rawArgs);
+  const QString preProgram = rawArgs.isEmpty() ? QStringLiteral("beatglass-desktop") : rawArgs.first();
   if (preCli.show_help) {
-    const QString program = rawArgs.isEmpty() ? QStringLiteral("beatglass-desktop") : rawArgs.first();
-    std::cout << beatglass::desktop::desktop_cli_usage(program).toStdString();
+    std::cout << beatglass::desktop::desktop_cli_usage(preProgram).toStdString();
     return 0;
+  }
+  if (!preCli.error.isEmpty()) {
+    std::cerr << "error: " << preCli.error.toStdString() << '\n'
+              << beatglass::desktop::desktop_cli_usage(preProgram).toStdString();
+    return 2;
   }
 
   QGuiApplication app(argc, argv);
@@ -62,6 +67,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
   beatglass::desktop::ScreenshotCapturePlan screenshotPlan;
   bool needsOverlayForScreenshot = false;
   if (cli.has_screenshot_request()) {
@@ -74,6 +80,7 @@ int main(int argc, char** argv) {
     needsOverlayForScreenshot = schedule.has_target(beatglass::desktop::ScreenshotTarget::Overlay);
     screenshotPlan.shots = std::move(schedule.shots);
   }
+#endif
 
   Metadata metadata;
   AnalysisPresentation analysis;
@@ -143,6 +150,7 @@ int main(int argc, char** argv) {
 
   endpointSelection.startWatching();
 
+#if BEATGLASS_SCREENSHOT_CLI_ENABLED
   std::unique_ptr<beatglass::desktop::ScreenshotCaptureSession> screenshotSession;
   if (cli.has_screenshot_request()) {
     auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
@@ -185,6 +193,7 @@ int main(int argc, char** argv) {
                      });
     screenshotSession->start();
   }
+#endif
 
   return app.exec();
 }
