@@ -3,6 +3,7 @@
 #include "beatglass/core/telemetry.hpp"
 #include <cctype>
 #include <chrono>
+#include <limits>
 
 namespace beatglass::pipewire {
 namespace {
@@ -19,6 +20,7 @@ bool valid_serial(const std::string& serial) noexcept {
 MonitorStream::MonitorStream(std::uint64_t epoch, std::uint32_t sample_rate, std::uint32_t channels) noexcept
     : fifo_(std::make_unique<coreaudio::CaptureFifo>(epoch, sample_rate, channels)) {
   discontinuity_pending_.store(true, std::memory_order_release);
+  status_discontinuity_.store(false, std::memory_order_release);
 }
 bool MonitorStream::push(std::span<const float> samples, std::uint64_t host_time, bool host_time_valid,
                          bool discontinuity, double source_sample_time, bool sample_time_valid) noexcept {
@@ -26,6 +28,7 @@ bool MonitorStream::push(std::span<const float> samples, std::uint64_t host_time
       discontinuity || discontinuity_pending_.exchange(false, std::memory_order_acq_rel),
       source_sample_time, sample_time_valid);
   if (!accepted) discontinuity_pending_.store(true, std::memory_order_release);
+  if (!accepted) status_discontinuity_.store(true, std::memory_order_release);
   return accepted;
 }
 bool MonitorStream::on_process(std::span<const float> samples, std::uint64_t host_time, bool host_time_valid,
@@ -35,12 +38,13 @@ bool MonitorStream::on_process(std::span<const float> samples, std::uint64_t hos
 void MonitorStream::on_error(int error_code) noexcept {
   error_code_.store(error_code, std::memory_order_release);
   discontinuity_pending_.store(true, std::memory_order_release);
+  status_discontinuity_.store(true, std::memory_order_release);
   stopped_ = true;
 }
 int MonitorStream::error_code() const noexcept { return error_code_.load(std::memory_order_acquire); }
 int MonitorStream::take_error() noexcept { return error_code_.exchange(0, std::memory_order_acq_rel); }
 bool MonitorStream::take_discontinuity() noexcept {
-  return discontinuity_pending_.exchange(false, std::memory_order_acq_rel);
+  return status_discontinuity_.exchange(false, std::memory_order_acq_rel);
 }
 bool MonitorStream::needs_restart() const noexcept {
   return stopped_.load(std::memory_order_acquire) || error_code() != 0;
@@ -52,15 +56,18 @@ bool MonitorStream::restart(std::uint64_t epoch, std::uint32_t sample_rate, std:
   fifo_ = std::move(next);
   error_code_.store(0, std::memory_order_release);
   discontinuity_pending_.store(true, std::memory_order_release);
+  status_discontinuity_.store(false, std::memory_order_release);
   stopped_.store(false, std::memory_order_release);
   return true;
 }
 bool MonitorStream::pop(coreaudio::CaptureBlock& block) noexcept { return fifo_ && fifo_->pop(block); }
 void MonitorStream::stop() noexcept {
   discontinuity_pending_.store(true, std::memory_order_release);
+  status_discontinuity_.store(true, std::memory_order_release);
   stopped_.store(true, std::memory_order_release);
 }
 bool MonitorStream::overflowed() const noexcept { return fifo_ && fifo_->exhausted(); }
+std::uint64_t MonitorStream::dropped_frames() const noexcept { return fifo_ ? fifo_->dropped_frames() : 0; }
 bool MonitorSession::start(std::string serial, std::uint64_t epoch, std::uint32_t sample_rate,
                            std::uint32_t channels) {
   telemetry::SpanScope span(telemetry::OperationId::capture_connect);
@@ -80,6 +87,8 @@ bool MonitorSession::start(std::string serial, std::uint64_t epoch, std::uint32_
   stream_ = std::move(next);
   format_ = Format{sample_rate, channels};
   epoch_ = epoch;
+  last_observed_dropped_frames_ = 0;
+  last_observed_overflowed_ = false;
   span.set_attribute("beatglass.capture.epoch", static_cast<std::int64_t>(epoch));
   return true;
 }
@@ -90,14 +99,20 @@ void MonitorSession::reset() noexcept {
   serial_.clear();
   format_.reset();
   epoch_ = 0;
+  last_observed_dropped_frames_ = 0;
+  last_observed_overflowed_ = false;
 }
 bool MonitorSession::needs_restart() const noexcept { return !stream_ || stream_->needs_restart(); }
 bool MonitorSession::restart(std::uint64_t epoch, std::uint32_t sample_rate, std::uint32_t channels) {
   if (!stream_ || !stream_->needs_restart()) return false;
   if (!epoch || epoch == epoch_) return false;
   const bool restarted = stream_ && stream_->restart(epoch, sample_rate, channels);
-  if (restarted) format_ = Format{sample_rate, channels};
-  if (restarted) epoch_ = epoch;
+  if (restarted) {
+    format_ = Format{sample_rate, channels};
+    epoch_ = epoch;
+    last_observed_dropped_frames_ = 0;
+    last_observed_overflowed_ = false;
+  }
   return restarted;
 }
 bool MonitorSession::on_process(std::span<const float> samples, std::uint64_t host_time,
@@ -126,15 +141,32 @@ MonitorSession::Status MonitorSession::poll_status() noexcept {
   status.error_code = stream_->take_error();
   status.discontinuity = stream_->take_discontinuity();
   status.overflowed = stream_->overflowed();
-  if (status.discontinuity || status.overflowed || status.error_code != 0) {
+
+  const std::uint64_t current_dropped = stream_->dropped_frames();
+  const std::uint64_t dropped_delta =
+      current_dropped >= last_observed_dropped_frames_
+          ? current_dropped - last_observed_dropped_frames_
+          : current_dropped;
+  last_observed_dropped_frames_ = current_dropped;
+
+  const bool overflow_edge = status.overflowed && !last_observed_overflowed_;
+  last_observed_overflowed_ = status.overflowed;
+
+  if (dropped_delta > 0) {
+    telemetry::record_metric(telemetry::MetricId::capture_dropped_frames,
+                             static_cast<double>(dropped_delta));
+  }
+  if (status.discontinuity || dropped_delta > 0 || overflow_edge || status.error_code != 0) {
     telemetry::record_metric(telemetry::MetricId::capture_discontinuities, 1.0);
-    if (status.overflowed) {
-      telemetry::record_metric(telemetry::MetricId::capture_dropped_frames, 1.0);
-    }
     telemetry::SpanScope span(telemetry::OperationId::capture_discontinuity);
     span.set_attribute("beatglass.capture.backend", "pipewire");
     span.set_attribute("beatglass.capture.overflowed", status.overflowed);
     span.set_attribute("beatglass.capture.discontinuity", status.discontinuity);
+    const auto clamped_dropped =
+        dropped_delta > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+            ? std::numeric_limits<std::int64_t>::max()
+            : static_cast<std::int64_t>(dropped_delta);
+    span.set_attribute("beatglass.capture.dropped_frames", clamped_dropped);
     span.set_attribute("beatglass.capture.error_code", static_cast<std::int64_t>(status.error_code));
     if (status.error_code != 0) {
       span.set_error("capture.pipewire.stream_error", "PipeWire stream reported error");

@@ -74,6 +74,7 @@ public:
   /** Return true after frame-position exhaustion; the stream must stop rather than wrap. */
   bool exhausted() const noexcept;
 private:
+  friend struct CaptureFifoTestAccess;
   static constexpr std::size_t slots = 16;
   std::array<CaptureBlock, slots> blocks_{};
   std::atomic<std::size_t> read_{0}, write_{0};

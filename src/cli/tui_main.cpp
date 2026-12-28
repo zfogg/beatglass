@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
   using namespace ftxui;
   beatglass::telemetry::TelemetryConfig otel_config;
   otel_config.service_name = "beatglass";
+  otel_config.service_version = BEATGLASS_VERSION;
   otel_config.command_name = "beatglass-tui";
   otel_config.argc = argc;
   otel_config.argv = argv;

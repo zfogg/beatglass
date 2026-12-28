@@ -119,7 +119,11 @@ public:
   int error_code() const noexcept;
   /** Consume and clear the last callback error on the control thread. */
   int take_error() noexcept;
-  /** Consume and clear the pending discontinuity marker on the control thread. */
+  /**
+   * Consume and clear the pending runtime discontinuity marker on the control thread.
+   * Does not fire for the initial pre-first-push epoch boundary carried on the first
+   * pushed ``CaptureBlock``.
+   */
   bool take_discontinuity() noexcept;
   /** Control-thread predicate: a callback error or stop requires a fresh restart epoch. */
   bool needs_restart() const noexcept;
@@ -131,11 +135,20 @@ public:
   bool pop_current(coreaudio::CaptureBlock& block) noexcept;
   /** Stop accepting callback data and expose overflow state. */
   void stop() noexcept;
+  /** Return whether the underlying ``CaptureFifo`` has latched frame-position exhaustion. */
   bool overflowed() const noexcept;
+  /**
+   * Return the cumulative count of complete frames rejected by the underlying
+   * ``CaptureFifo`` in the current epoch, or ``0`` when no FIFO is installed.
+   * Safe to read from the control thread without locking.
+   */
+  std::uint64_t dropped_frames() const noexcept;
 private:
+  friend struct MonitorStreamTestAccess;
   std::unique_ptr<coreaudio::CaptureFifo> fifo_;
   std::atomic<bool> stopped_{false};
   std::atomic<bool> discontinuity_pending_{false};
+  std::atomic<bool> status_discontinuity_{false};
   std::atomic<int> error_code_{0};
 };
 /** Control-thread owner for one selected output monitor epoch. */
@@ -178,6 +191,8 @@ private:
   std::unique_ptr<MonitorStream> stream_;
   std::optional<Format> format_;
   std::uint64_t epoch_{};
+  std::uint64_t last_observed_dropped_frames_{0};
+  bool last_observed_overflowed_{false};
 };
 /** Create the provisional PipeWire monitor boundary; ownership stays with the caller. */
 std::unique_ptr<MonitorBackend> make_monitor_backend();
