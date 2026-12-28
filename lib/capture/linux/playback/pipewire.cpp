@@ -1,6 +1,7 @@
 #include "beatglass/capture/linux_playback.hpp"
 #if defined(BEATGLASS_HAS_PIPEWIRE)
 #include "beatglass/capture/detail/pipewire_discovery.hpp"
+#include "beatglass/capture/detail/pipewire_playback_handshake.hpp"
 #include <pipewire/pipewire.h>
 #include <spa/buffer/buffer.h>
 #include <spa/param/audio/format-utils.h>
@@ -10,10 +11,22 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 namespace beatglass::linux_audio {
 namespace {
+detail::PlaybackStreamState to_playback_stream_state(enum pw_stream_state state) noexcept {
+  switch (state) {
+    case PW_STREAM_STATE_ERROR: return detail::PlaybackStreamState::error;
+    case PW_STREAM_STATE_UNCONNECTED: return detail::PlaybackStreamState::unconnected;
+    case PW_STREAM_STATE_CONNECTING: return detail::PlaybackStreamState::connecting;
+    case PW_STREAM_STATE_PAUSED: return detail::PlaybackStreamState::paused;
+    case PW_STREAM_STATE_STREAMING: return detail::PlaybackStreamState::streaming;
+  }
+  return detail::PlaybackStreamState::error;
+}
+
 class PipeWirePlaybackBackend final : public PlaybackBackend {
 public:
   ~PipeWirePlaybackBackend() override { close(); }
@@ -60,6 +73,8 @@ public:
     read_pos_.store(0, std::memory_order_relaxed);
     write_pos_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_relaxed);
+    handshake_.reset();
+    handshake_waiting_ = false;
 
     loop_ = pw_thread_loop_new("beatglass-pw-playback", nullptr);
     if (!loop_) { error = "Could not create PipeWire playback loop"; close(); return false; }
@@ -67,6 +82,8 @@ public:
     if (!context_) { error = "Could not create PipeWire playback context"; close(); return false; }
     core_ = pw_context_connect(context_, nullptr, 0);
     if (!core_) { error = "Could not connect to PipeWire daemon"; close(); return false; }
+    pw_core_add_listener(core_, &core_hook_, &kCoreEvents, this);
+    core_listener_added_ = true;
 
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
@@ -77,6 +94,10 @@ public:
     if (!props) { error = "Could not allocate PipeWire stream properties"; close(); return false; }
     if (!native_id.empty()) {
       pw_properties_set(props, PW_KEY_TARGET_OBJECT, native_id.c_str());
+      // Prevent WirePlumber from silently rerouting or falling back to a different
+      // sink when a specific target sink was explicitly requested.
+      pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");
+      pw_properties_set(props, "node.dont-fallback", "true");
     }
     stream_ = pw_stream_new(core_, "beatglass-playback", props);
     if (!stream_) { error = "Could not create PipeWire playback stream"; close(); return false; }
@@ -98,15 +119,39 @@ public:
     audio.channels = channels;
     const spa_pod* params[] = {spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &audio)};
 
+    auto flags = static_cast<pw_stream_flags>(
+        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS);
+    if (!native_id.empty()) {
+      flags = static_cast<pw_stream_flags>(flags | PW_STREAM_FLAG_DONT_RECONNECT);
+    }
+
     pw_thread_loop_lock(loop_);
-    open_.store(true, std::memory_order_release);
-    const int rc = pw_stream_connect(
-        stream_, PW_DIRECTION_OUTPUT, PW_ID_ANY,
-        static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS),
-        params, 1);
+    timespec abstime{};
+    const auto timeout_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(handshake_timeout_).count();
+    const int time_rc =
+        pw_thread_loop_get_time(loop_, &abstime, static_cast<int64_t>(timeout_ns));
+    bool ready = false;
+    if (time_rc < 0) {
+      handshake_.reset();
+      handshake_.on_wait_error(time_rc);
+    } else {
+      ready = detail::run_playback_handshake(
+          handshake_, handshake_waiting_, handshake_timeout_,
+          [&]() -> int {
+            return pw_stream_connect(stream_, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, params, 1);
+          },
+          [&]() -> int { return pw_thread_loop_timed_wait_full(loop_, &abstime); });
+    }
+    if (ready) {
+      open_.store(true, std::memory_order_release);
+    }
+    const std::string handshake_error = handshake_.error();
     pw_thread_loop_unlock(loop_);
-    if (rc < 0) {
-      error = "Could not connect PipeWire playback stream";
+
+    if (!ready) {
+      error = handshake_error.empty() ? "PipeWire playback stream failed to become ready"
+                                      : handshake_error;
       close();
       return false;
     }
@@ -166,6 +211,7 @@ public:
     open_.store(false, std::memory_order_release);
     paused_.store(false, std::memory_order_release);
     if (loop_ && loop_started_) pw_thread_loop_lock(loop_);
+    handshake_waiting_ = false;
     if (stream_) {
       if (listener_added_) {
         spa_hook_remove(&stream_hook_);
@@ -175,6 +221,10 @@ public:
       pw_stream_destroy(stream_);
       stream_ = nullptr;
     }
+    if (core_listener_added_) {
+      spa_hook_remove(&core_hook_);
+      core_listener_added_ = false;
+    }
     if (loop_ && loop_started_) pw_thread_loop_unlock(loop_);
     if (loop_ && loop_started_) {
       pw_thread_loop_stop(loop_);
@@ -183,6 +233,7 @@ public:
     if (core_) { pw_core_disconnect(core_); core_ = nullptr; }
     if (context_) { pw_context_destroy(context_); context_ = nullptr; }
     if (loop_) { pw_thread_loop_destroy(loop_); loop_ = nullptr; }
+    handshake_.reset();
     ring_.clear();
     ring_capacity_ = 0;
     default_frames_ = 0;
@@ -199,31 +250,66 @@ public:
   bool is_open() const noexcept override { return open_.load(std::memory_order_acquire); }
 
 private:
+  // Called only on the PipeWire loop thread (loop lock held) from control callbacks,
+  // never from the real-time on_process callback.
+  static void signal_if_waiting(PipeWirePlaybackBackend& self) noexcept {
+    if (self.loop_ && self.handshake_waiting_) {
+      pw_thread_loop_signal(self.loop_, false);
+    }
+  }
+
+  static void on_core_error(void* data, uint32_t id, int, int res, const char* message) {
+    auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
+    const bool stream_node_error =
+        self.stream_ && id == pw_stream_get_node_id(self.stream_);
+    if (id == PW_ID_CORE || stream_node_error || self.handshake_waiting_ ||
+        res == -EPIPE || res == -ECONNRESET || res == -ESHUTDOWN) {
+      self.open_.store(false, std::memory_order_release);
+      if (self.handshake_.on_core_error(res, message)) {
+        signal_if_waiting(self);
+      }
+    }
+  }
+
   static void on_destroy(void* data) {
     auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
     self.open_.store(false, std::memory_order_release);
+    if (self.handshake_.on_destroy()) {
+      signal_if_waiting(self);
+    }
   }
 
   static void on_param_changed(void* data, uint32_t id, const spa_pod* param) {
     auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
-    if (id != SPA_PARAM_Format || !param) return;
-    spa_audio_info_raw negotiated{};
-    const bool valid = spa_format_audio_raw_parse(param, &negotiated) >= 0 &&
-                       negotiated.format == SPA_AUDIO_FORMAT_F32 &&
-                       negotiated.rate == self.rate_ &&
-                       negotiated.channels == self.channels_;
-    if (!valid) {
+    if (id != SPA_PARAM_Format) return;
+    detail::PlaybackFormatStatus format_status = detail::PlaybackFormatStatus::cleared;
+    if (param) {
+      spa_audio_info_raw negotiated{};
+      const bool valid = spa_format_audio_raw_parse(param, &negotiated) >= 0 &&
+                         negotiated.format == SPA_AUDIO_FORMAT_F32 &&
+                         negotiated.rate == self.rate_ &&
+                         negotiated.channels == self.channels_;
+      format_status = valid ? detail::PlaybackFormatStatus::valid
+                            : detail::PlaybackFormatStatus::incompatible;
+    }
+    if (format_status != detail::PlaybackFormatStatus::valid) {
       self.open_.store(false, std::memory_order_release);
+    }
+    if (self.handshake_.on_param_changed(format_status)) {
+      signal_if_waiting(self);
     }
   }
 
   static void on_state_changed(void* data, enum pw_stream_state old_state,
-                               enum pw_stream_state state, const char*) {
+                               enum pw_stream_state state, const char* error) {
     auto& self = *static_cast<PipeWirePlaybackBackend*>(data);
-    const bool disconnected =
-        state == PW_STREAM_STATE_UNCONNECTED && old_state != PW_STREAM_STATE_UNCONNECTED;
-    if (state == PW_STREAM_STATE_ERROR || disconnected) {
+    const bool changed = self.handshake_.on_state_changed(
+        to_playback_stream_state(old_state), to_playback_stream_state(state), error);
+    if (self.handshake_.is_failed()) {
       self.open_.store(false, std::memory_order_release);
+    }
+    if (changed) {
+      signal_if_waiting(self);
     }
   }
 
@@ -279,6 +365,11 @@ private:
     pw_stream_queue_buffer(self.stream_, pw_buf);
   }
 
+  static constexpr pw_core_events kCoreEvents = {
+      .version = PW_VERSION_CORE_EVENTS,
+      .error = on_core_error,
+  };
+
   static constexpr pw_stream_events kStreamEvents = {
       .version = PW_VERSION_STREAM_EVENTS,
       .destroy = on_destroy,
@@ -291,10 +382,15 @@ private:
   pw_context* context_{};
   pw_core* core_{};
   pw_stream* stream_{};
+  spa_hook core_hook_{};
   spa_hook stream_hook_{};
   bool loop_started_{false};
+  bool core_listener_added_{false};
   bool listener_added_{false};
   bool runtime_acquired_{false};
+  detail::PlaybackHandshake handshake_{};
+  bool handshake_waiting_{false};
+  std::chrono::milliseconds handshake_timeout_{detail::kDefaultPipeWirePlaybackOpenTimeout};
   std::uint32_t rate_{};
   std::uint16_t channels_{};
   std::size_t default_frames_{};

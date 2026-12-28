@@ -1,15 +1,23 @@
 #include <catch2/catch_test_macros.hpp>
 #include "audio/playback_session.hpp"
+#include "beatglass/capture/detail/pipewire_playback_handshake.hpp"
 #include "beatglass/capture/linux_playback.hpp"
 #include "beatglass/core/live_tempo_pipeline.hpp"
 #include "platform/audio_backends.hpp"
+#include "platform/linux/playback_driver.hpp"
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -437,4 +445,696 @@ TEST_CASE("LiveTempoPipeline tolerates bounded future clock skew, catches tracke
   CHECK_FALSE(pipeline.bpm().has_value());
 
   g_fake_tracker = nullptr;
+}
+
+namespace {
+using beatglass::linux_audio::PlaybackBackend;
+using beatglass::linux_audio::PlaybackDevice;
+using beatglass::linux_audio::detail::PlaybackFormatStatus;
+using beatglass::linux_audio::detail::PlaybackHandshake;
+using beatglass::linux_audio::detail::PlaybackHandshakeStatus;
+using beatglass::linux_audio::detail::PlaybackStreamState;
+using beatglass::linux_audio::detail::run_playback_handshake;
+
+struct DaemonEvent {
+  enum class Kind { state_changed, param_changed, destroy, core_error };
+  Kind kind{Kind::state_changed};
+  PlaybackStreamState old_state{PlaybackStreamState::unconnected};
+  PlaybackStreamState new_state{PlaybackStreamState::connecting};
+  PlaybackFormatStatus format{PlaybackFormatStatus::valid};
+  int error_code{0};
+  std::string message;
+  std::chrono::milliseconds delay{0};
+};
+
+struct SimulatedPipeWireStats {
+  int open_calls{0};
+  int close_calls{0};
+  bool saw_dont_reconnect{false};
+  bool saw_dont_fallback{false};
+  std::string last_native_id;
+  bool open_after_teardown{false};
+};
+
+// Simulates PipeWirePlaybackBackend::open() using the real PlaybackHandshake
+// state machine and run_playback_handshake() wait loop against an asynchronous
+// daemon thread that delivers control events after pw_stream_connect succeeds.
+class SimulatedPipeWireBackend final : public PlaybackBackend {
+public:
+  SimulatedPipeWireBackend(std::vector<DaemonEvent> script,
+                           std::chrono::milliseconds timeout,
+                           SimulatedPipeWireStats* stats)
+      : script_(std::move(script)), timeout_(timeout), stats_(stats) {}
+
+  ~SimulatedPipeWireBackend() override { close(); }
+
+  PlaybackBackendKind kind() const noexcept override { return PlaybackBackendKind::pipewire; }
+  std::vector<PlaybackDevice> enumerate_devices() const override { return {}; }
+
+  bool open(const std::string& native_id, std::uint32_t rate, std::uint16_t channels,
+            std::size_t max_samples, std::string& error) override {
+    close();
+    if (stats_) {
+      ++stats_->open_calls;
+      stats_->last_native_id = native_id;
+      stats_->saw_dont_reconnect = !native_id.empty();
+      stats_->saw_dont_fallback = !native_id.empty();
+    }
+    if (!rate || !channels || !max_samples) {
+      error = "Invalid PipeWire playback format";
+      return false;
+    }
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    stop_daemon_ = false;
+    const auto deadline = std::chrono::steady_clock::now() + timeout_;
+    const bool ready = run_playback_handshake(
+        handshake_, waiting_, timeout_,
+        [&]() -> int {
+          // Simulate synchronous UNCONNECTED -> CONNECTING inside pw_stream_connect,
+          // then spawn the async daemon thread to deliver the scripted events.
+          handshake_.on_state_changed(PlaybackStreamState::unconnected,
+                                      PlaybackStreamState::connecting);
+          daemon_thread_ = std::thread([this]() { run_daemon(); });
+          return 0;
+        },
+        [&]() -> int {
+          const auto status = cv_.wait_until(lock, deadline);
+          return (status == std::cv_status::timeout) ? -ETIMEDOUT : 0;
+        });
+    if (ready) {
+      open_.store(true, std::memory_order_release);
+    }
+    const std::string handshake_error = handshake_.error();
+    lock.unlock();
+
+    if (!ready) {
+      error = handshake_error.empty() ? "PipeWire playback stream failed to become ready"
+                                      : handshake_error;
+      close();
+      if (stats_) {
+        stats_->open_after_teardown = is_open();
+      }
+      return false;
+    }
+    error.clear();
+    return true;
+  }
+
+  bool write(std::span<const float>) noexcept override { return is_open(); }
+  bool pause() noexcept override { return is_open(); }
+  bool resume() noexcept override { return is_open(); }
+
+  void close() noexcept override {
+    open_.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_daemon_ = true;
+      waiting_ = false;
+    }
+    cv_.notify_all();
+    if (daemon_thread_.joinable()) {
+      daemon_thread_.join();
+    }
+    handshake_.reset();
+    if (stats_) {
+      ++stats_->close_calls;
+    }
+  }
+
+  bool is_open() const noexcept override { return open_.load(std::memory_order_acquire); }
+
+private:
+  void run_daemon() {
+    for (const auto& ev : script_) {
+      if (ev.delay.count() > 0) {
+        std::this_thread::sleep_for(ev.delay);
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stop_daemon_) return;
+      bool changed = false;
+      switch (ev.kind) {
+        case DaemonEvent::Kind::state_changed:
+          changed = handshake_.on_state_changed(
+              ev.old_state, ev.new_state, ev.message.empty() ? nullptr : ev.message.c_str());
+          break;
+        case DaemonEvent::Kind::param_changed:
+          changed = handshake_.on_param_changed(ev.format);
+          break;
+        case DaemonEvent::Kind::destroy:
+          changed = handshake_.on_destroy();
+          break;
+        case DaemonEvent::Kind::core_error:
+          changed = handshake_.on_core_error(
+              ev.error_code, ev.message.empty() ? nullptr : ev.message.c_str());
+          break;
+      }
+      if (handshake_.is_failed()) {
+        open_.store(false, std::memory_order_release);
+      }
+      if (changed && waiting_) {
+        cv_.notify_all();
+      }
+    }
+  }
+
+  std::vector<DaemonEvent> script_;
+  std::chrono::milliseconds timeout_;
+  SimulatedPipeWireStats* stats_{};
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::thread daemon_thread_;
+  PlaybackHandshake handshake_{};
+  bool waiting_{false};
+  bool stop_daemon_{false};
+  std::atomic<bool> open_{false};
+};
+
+struct RecordingBackendStats {
+  int created{0};
+  int open_calls{0};
+  std::string last_native_id;
+};
+
+class RecordingBackend final : public PlaybackBackend {
+public:
+  RecordingBackend(PlaybackBackendKind kind, bool succeed_open, RecordingBackendStats* stats)
+      : kind_(kind), succeed_open_(succeed_open), stats_(stats) {
+    if (stats_) ++stats_->created;
+  }
+
+  PlaybackBackendKind kind() const noexcept override { return kind_; }
+  std::vector<PlaybackDevice> enumerate_devices() const override { return {}; }
+
+  bool open(const std::string& native_id, std::uint32_t, std::uint16_t,
+            std::size_t, std::string& error) override {
+    if (stats_) {
+      ++stats_->open_calls;
+      stats_->last_native_id = native_id;
+    }
+    if (!succeed_open_) {
+      error = "simulated fallback backend failure";
+      open_ = false;
+      return false;
+    }
+    open_ = true;
+    error.clear();
+    return true;
+  }
+
+  bool write(std::span<const float>) noexcept override { return open_; }
+  bool pause() noexcept override { return open_; }
+  bool resume() noexcept override { return open_; }
+  void close() noexcept override { open_ = false; }
+  bool is_open() const noexcept override { return open_; }
+
+private:
+  PlaybackBackendKind kind_;
+  bool succeed_open_{true};
+  RecordingBackendStats* stats_{};
+  bool open_{false};
+};
+} // namespace
+
+TEST_CASE("PipeWire PlaybackHandshake enforces format negotiation, readiness, failure override, and pause semantics") {
+  PlaybackHandshake hs;
+  CHECK(hs.status() == PlaybackHandshakeStatus::pending);
+
+  // Reaching PAUSED without format negotiation must NOT mark the stream ready.
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::unconnected, PlaybackStreamState::connecting));
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::connecting, PlaybackStreamState::paused));
+  CHECK(hs.status() == PlaybackHandshakeStatus::pending);
+  CHECK_FALSE(hs.is_ready());
+
+  // Valid format after PAUSED completes the handshake.
+  CHECK(hs.on_param_changed(PlaybackFormatStatus::valid));
+  CHECK(hs.is_ready());
+
+  // Post-open STREAMING -> PAUSED (user pause) keeps the stream ready.
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::paused, PlaybackStreamState::streaming));
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::streaming, PlaybackStreamState::paused));
+  CHECK(hs.is_ready());
+
+  // Losing the sink after ready (e.g. before the waiting thread wakes) overrides ready with failed.
+  CHECK(hs.on_state_changed(PlaybackStreamState::paused, PlaybackStreamState::unconnected));
+  CHECK(hs.is_failed());
+  CHECK_FALSE(hs.is_ready());
+  CHECK_FALSE(hs.error().empty());
+
+  // Failure is sticky: late valid format or STREAMING cannot resurrect a failed handshake.
+  CHECK_FALSE(hs.on_param_changed(PlaybackFormatStatus::valid));
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::unconnected, PlaybackStreamState::streaming));
+  CHECK(hs.is_failed());
+
+  // Format-first ordering (valid format while CONNECTING, then PAUSED) becomes ready on PAUSED.
+  hs.reset();
+  CHECK_FALSE(hs.on_state_changed(PlaybackStreamState::unconnected, PlaybackStreamState::connecting));
+  CHECK_FALSE(hs.on_param_changed(PlaybackFormatStatus::valid));
+  CHECK(hs.status() == PlaybackHandshakeStatus::pending);
+  CHECK(hs.on_state_changed(PlaybackStreamState::connecting, PlaybackStreamState::paused));
+  CHECK(hs.is_ready());
+
+  // Clearing format fails the stream.
+  CHECK(hs.on_param_changed(PlaybackFormatStatus::cleared));
+  CHECK(hs.is_failed());
+  CHECK(hs.error().find("cleared") != std::string::npos);
+
+  // EINTR during wait retries cleanly and succeeds when subsequent wake delivers readiness.
+  hs.reset();
+  bool waiting = false;
+  int wait_calls = 0;
+  const bool ok = run_playback_handshake(
+      hs, waiting, std::chrono::milliseconds(100),
+      [&]() -> int {
+        hs.on_state_changed(PlaybackStreamState::unconnected, PlaybackStreamState::connecting);
+        return 0;
+      },
+      [&]() -> int {
+        ++wait_calls;
+        if (wait_calls == 1) return -EINTR;
+        hs.on_param_changed(PlaybackFormatStatus::valid);
+        hs.on_state_changed(PlaybackStreamState::connecting, PlaybackStreamState::streaming);
+        return 0;
+      });
+  CHECK(ok);
+  CHECK_FALSE(waiting);
+  CHECK(wait_calls == 2);
+}
+
+TEST_CASE("PipeWire open handshake falls back on auto-select when daemon rejects format, loses sink, or stalls") {
+  auto run_auto_scenario = [&](std::vector<DaemonEvent> pw_script,
+                               bool pulse_succeeds,
+                               bool alsa_succeeds,
+                               std::chrono::milliseconds timeout,
+                               SimulatedPipeWireStats& pw_stats,
+                               RecordingBackendStats& pulse_stats,
+                               RecordingBackendStats& alsa_stats,
+                               std::string& out_backend,
+                               std::string& out_error) -> bool {
+    beatglass::platform::linux_detail::LinuxPlaybackHooks hooks;
+    hooks.available_backends = []() {
+      return std::vector<PlaybackBackendKind>{
+          PlaybackBackendKind::pipewire,
+          PlaybackBackendKind::pulseaudio,
+          PlaybackBackendKind::alsa,
+      };
+    };
+    hooks.env_backend = []() -> std::optional<PlaybackBackendKind> { return std::nullopt; };
+    hooks.enumerate_devices = [](PlaybackBackendKind) { return std::vector<PlaybackDevice>{}; };
+    hooks.make_backend = [&](PlaybackBackendKind kind) -> std::unique_ptr<PlaybackBackend> {
+      if (kind == PlaybackBackendKind::pipewire) {
+        return std::make_unique<SimulatedPipeWireBackend>(pw_script, timeout, &pw_stats);
+      }
+      if (kind == PlaybackBackendKind::pulseaudio) {
+        return std::make_unique<RecordingBackend>(kind, pulse_succeeds, &pulse_stats);
+      }
+      if (kind == PlaybackBackendKind::alsa) {
+        return std::make_unique<RecordingBackend>(kind, alsa_succeeds, &alsa_stats);
+      }
+      return nullptr;
+    };
+
+    auto driver = beatglass::platform::linux_detail::make_linux_playback_driver(std::move(hooks));
+    const bool ok = driver->open(-1, 48000, 2, 1024, out_error);
+    out_backend = driver->backend_name();
+    driver->close();
+    return ok;
+  };
+
+  SECTION("(a1) incompatible format rejection tears down PipeWire and falls back to PulseAudio") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::param_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::connecting, PlaybackFormatStatus::incompatible, 0, "",
+          std::chrono::milliseconds(5)}},
+        true, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(err.empty());
+    CHECK(pw.open_calls == 1);
+    CHECK(pw.close_calls >= 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+    CHECK(pa.last_native_id.empty());
+    CHECK(alsa.open_calls == 0);
+  }
+
+  SECTION("(a2) cleared/null format rejection tears down PipeWire and falls back to PulseAudio") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::param_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::connecting, PlaybackFormatStatus::cleared, 0, "",
+          std::chrono::milliseconds(5)}},
+        true, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+    CHECK(alsa.open_calls == 0);
+  }
+
+  SECTION("(a3) stream ERROR falls back through PulseAudio to ALSA when PulseAudio also fails") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::error, PlaybackFormatStatus::valid, 0, "format rejected",
+          std::chrono::milliseconds(5)}},
+        false, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "ALSA");
+    CHECK(pw.open_calls == 1);
+    CHECK(pa.open_calls == 1);
+    CHECK(alsa.open_calls == 1);
+    CHECK(alsa.last_native_id.empty());
+  }
+
+  SECTION("(b1) sink loss from CONNECTING -> UNCONNECTED falls back to PulseAudio") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::unconnected, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(5)}},
+        true, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+  }
+
+  SECTION("(b2) sink loss from PAUSED -> UNCONNECTED before format negotiation falls back to PulseAudio") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::state_changed, PlaybackStreamState::paused,
+          PlaybackStreamState::unconnected, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)}},
+        true, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+  }
+
+  SECTION("(b3) stream destroy after PAUSED tears down PipeWire and falls back to PulseAudio") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::destroy, PlaybackStreamState::paused,
+          PlaybackStreamState::unconnected, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)}},
+        true, true, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+  }
+
+  SECTION("(c) stalled daemon triggers bounded timeout and auto-selected driver falls back") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const auto started = std::chrono::steady_clock::now();
+    const bool ok = run_auto_scenario(
+        {}, true, true, std::chrono::milliseconds(40), pw, pa, alsa, backend, err);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    REQUIRE(ok);
+    CHECK(backend == "PulseAudio");
+    CHECK(elapsed.count() >= 30);
+    CHECK(elapsed.count() < 1000);
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.open_calls == 1);
+  }
+
+  SECTION("(e1) valid async negotiation (format then PAUSED) opens PipeWire promptly without fallback") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const auto started = std::chrono::steady_clock::now();
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::param_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::connecting, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(5)},
+         {DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(5)}},
+        true, true, std::chrono::milliseconds(500), pw, pa, alsa, backend, err);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    REQUIRE(ok);
+    CHECK(backend == "PipeWire");
+    CHECK(err.empty());
+    CHECK(elapsed.count() < 400);
+    CHECK(pw.open_calls == 1);
+    CHECK_FALSE(pw.saw_dont_reconnect);
+    CHECK_FALSE(pw.saw_dont_fallback);
+    CHECK(pa.created == 0);
+    CHECK(alsa.created == 0);
+  }
+
+  SECTION("(e2) valid async negotiation (PAUSED then format then STREAMING) opens PipeWire promptly") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_auto_scenario(
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::param_changed, PlaybackStreamState::paused,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::state_changed, PlaybackStreamState::paused,
+          PlaybackStreamState::streaming, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)}},
+        true, true, std::chrono::milliseconds(500), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PipeWire");
+    CHECK(pa.created == 0);
+    CHECK(alsa.created == 0);
+  }
+}
+
+TEST_CASE("Specifically requested PipeWire sink fails closed and NEVER falls back to PulseAudio or ALSA") {
+  const std::vector<PlaybackDevice> devices{
+      PlaybackDevice{0, PlaybackBackendKind::pipewire, "pw-serial-42", "USB DAC", true},
+      PlaybackDevice{1, PlaybackBackendKind::pulseaudio, "alsa_output.dac", "USB DAC (PA)", false},
+      PlaybackDevice{2, PlaybackBackendKind::alsa, "default", "ALSA Default", false},
+  };
+
+  auto run_explicit_device = [&](int device_id,
+                                 std::vector<DaemonEvent> pw_script,
+                                 std::optional<std::vector<PlaybackDevice>> snapshot,
+                                 std::vector<PlaybackDevice> live_devices,
+                                 std::chrono::milliseconds timeout,
+                                 SimulatedPipeWireStats& pw_stats,
+                                 RecordingBackendStats& pa_stats,
+                                 RecordingBackendStats& alsa_stats,
+                                 std::string& out_backend,
+                                 std::string& out_error) -> bool {
+    beatglass::platform::linux_detail::LinuxPlaybackHooks hooks;
+    hooks.available_backends = []() {
+      return std::vector<PlaybackBackendKind>{
+          PlaybackBackendKind::pipewire,
+          PlaybackBackendKind::pulseaudio,
+          PlaybackBackendKind::alsa,
+      };
+    };
+    hooks.env_backend = []() -> std::optional<PlaybackBackendKind> { return std::nullopt; };
+    hooks.enumerate_devices = [live_devices](PlaybackBackendKind) { return live_devices; };
+    hooks.make_backend = [&](PlaybackBackendKind kind) -> std::unique_ptr<PlaybackBackend> {
+      if (kind == PlaybackBackendKind::pipewire) {
+        return std::make_unique<SimulatedPipeWireBackend>(pw_script, timeout, &pw_stats);
+      }
+      if (kind == PlaybackBackendKind::pulseaudio) {
+        return std::make_unique<RecordingBackend>(kind, true, &pa_stats);
+      }
+      if (kind == PlaybackBackendKind::alsa) {
+        return std::make_unique<RecordingBackend>(kind, true, &alsa_stats);
+      }
+      return nullptr;
+    };
+
+    auto driver = beatglass::platform::linux_detail::make_linux_playback_driver(
+        std::move(hooks), std::move(snapshot), std::nullopt);
+    const bool ok = driver->open(device_id, 48000, 2, 1024, out_error);
+    out_backend = driver->backend_name();
+    CHECK(driver->is_open() == ok);
+    driver->close();
+    return ok;
+  };
+
+  SECTION("(d1) explicit PipeWire sink format rejection fails closed with zero fallback") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_explicit_device(
+        0,
+        {{DaemonEvent::Kind::param_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::connecting, PlaybackFormatStatus::incompatible, 0, "",
+          std::chrono::milliseconds(5)}},
+        devices, devices, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    CHECK_FALSE(ok);
+    CHECK(backend.empty());
+    CHECK(err.find("PipeWire") != std::string::npos);
+    CHECK(pw.open_calls == 1);
+    CHECK(pw.last_native_id == "pw-serial-42");
+    CHECK(pw.saw_dont_reconnect);
+    CHECK(pw.saw_dont_fallback);
+    CHECK_FALSE(pw.open_after_teardown);
+    CHECK(pa.created == 0);
+    CHECK(pa.open_calls == 0);
+    CHECK(alsa.created == 0);
+    CHECK(alsa.open_calls == 0);
+  }
+
+  SECTION("(d2) explicit PipeWire sink loss after PAUSED fails closed with zero fallback") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_explicit_device(
+        0,
+        {{DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::paused, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::state_changed, PlaybackStreamState::paused,
+          PlaybackStreamState::unconnected, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)}},
+        devices, devices, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    CHECK_FALSE(ok);
+    CHECK(backend.empty());
+    CHECK_FALSE(err.empty());
+    CHECK(pw.open_calls == 1);
+    CHECK(pw.last_native_id == "pw-serial-42");
+    CHECK(pa.created == 0);
+    CHECK(alsa.created == 0);
+  }
+
+  SECTION("(d3) explicit PipeWire sink timeout fails closed with zero fallback") {
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_explicit_device(
+        0, {}, devices, devices, std::chrono::milliseconds(40), pw, pa, alsa, backend, err);
+    CHECK_FALSE(ok);
+    CHECK(backend.empty());
+    CHECK(err.find("Timed out") != std::string::npos);
+    CHECK(pw.open_calls == 1);
+    CHECK(pa.created == 0);
+    CHECK(alsa.created == 0);
+  }
+
+  SECTION("(d4) snapshot-reidentified explicit sink succeeds when negotiation completes") {
+    // Live list shifted IDs (new device inserted at id=0), snapshot id=0 still resolves pw-serial-42.
+    const std::vector<PlaybackDevice> shifted_live{
+        PlaybackDevice{0, PlaybackBackendKind::pipewire, "pw-serial-99", "Other Sink", false},
+        PlaybackDevice{1, PlaybackBackendKind::pipewire, "pw-serial-42", "USB DAC", true},
+        PlaybackDevice{2, PlaybackBackendKind::pulseaudio, "alsa_output.dac", "USB DAC (PA)", false},
+    };
+    SimulatedPipeWireStats pw;
+    RecordingBackendStats pa, alsa;
+    std::string backend, err;
+    const bool ok = run_explicit_device(
+        0,
+        {{DaemonEvent::Kind::param_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::connecting, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)},
+         {DaemonEvent::Kind::state_changed, PlaybackStreamState::connecting,
+          PlaybackStreamState::streaming, PlaybackFormatStatus::valid, 0, "",
+          std::chrono::milliseconds(3)}},
+        devices, shifted_live, std::chrono::milliseconds(200), pw, pa, alsa, backend, err);
+    REQUIRE(ok);
+    CHECK(backend == "PipeWire");
+    CHECK(err.empty());
+    CHECK(pw.open_calls == 1);
+    CHECK(pw.last_native_id == "pw-serial-42");
+    CHECK(pw.saw_dont_reconnect);
+    CHECK(pw.saw_dont_fallback);
+    CHECK(pa.created == 0);
+    CHECK(alsa.created == 0);
+  }
+}
+
+TEST_CASE("Explicit BEATGLASS_AUDIO_BACKEND=pipewire fails closed without falling back to PulseAudio or ALSA") {
+  SimulatedPipeWireStats pw;
+  RecordingBackendStats pa, alsa;
+  beatglass::platform::linux_detail::LinuxPlaybackHooks hooks;
+  hooks.available_backends = []() {
+    return std::vector<PlaybackBackendKind>{
+        PlaybackBackendKind::pipewire,
+        PlaybackBackendKind::pulseaudio,
+        PlaybackBackendKind::alsa,
+    };
+  };
+  hooks.env_backend = []() -> std::optional<PlaybackBackendKind> {
+    return PlaybackBackendKind::pipewire;
+  };
+  hooks.enumerate_devices = [](PlaybackBackendKind) { return std::vector<PlaybackDevice>{}; };
+  hooks.make_backend = [&](PlaybackBackendKind kind) -> std::unique_ptr<PlaybackBackend> {
+    if (kind == PlaybackBackendKind::pipewire) {
+      return std::make_unique<SimulatedPipeWireBackend>(
+          std::vector<DaemonEvent>{{DaemonEvent::Kind::param_changed,
+                                    PlaybackStreamState::connecting,
+                                    PlaybackStreamState::connecting,
+                                    PlaybackFormatStatus::incompatible, 0, "",
+                                    std::chrono::milliseconds(5)}},
+          std::chrono::milliseconds(200), &pw);
+    }
+    if (kind == PlaybackBackendKind::pulseaudio) {
+      return std::make_unique<RecordingBackend>(kind, true, &pa);
+    }
+    if (kind == PlaybackBackendKind::alsa) {
+      return std::make_unique<RecordingBackend>(kind, true, &alsa);
+    }
+    return nullptr;
+  };
+
+  auto driver = beatglass::platform::linux_detail::make_linux_playback_driver(std::move(hooks));
+  std::string err;
+  CHECK_FALSE(driver->open(-1, 48000, 2, 1024, err));
+  CHECK(driver->backend_name().empty());
+  CHECK(err.find("PipeWire") != std::string::npos);
+  CHECK(pw.open_calls == 1);
+  CHECK(pa.created == 0);
+  CHECK(alsa.created == 0);
+}
+
+TEST_CASE("PipeWirePlaybackBackend fails closed on a nonexistent requested sink ID") {
+  auto backend = beatglass::linux_audio::make_pipewire_playback_backend();
+  if (!backend) {
+    SUCCEED("PipeWire playback backend not compiled into this build");
+    return;
+  }
+  std::string err;
+  const auto started = std::chrono::steady_clock::now();
+  const bool opened =
+      backend->open("beatglass-nonexistent-sink-id-999999", 48000, 2, 1024, err);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - started);
+  INFO("PipeWire nonexistent sink open error=\"" << err << "\" elapsed_ms=" << elapsed.count());
+  CHECK_FALSE(opened);
+  CHECK_FALSE(backend->is_open());
+  CHECK_FALSE(err.empty());
+  CHECK(elapsed < std::chrono::seconds(5));
+  backend->close();
 }
