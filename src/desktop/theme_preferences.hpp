@@ -13,6 +13,8 @@ class ThemePreferences final : public QObject {
   Q_PROPERTY(QString midColor READ midColor WRITE setMidColor NOTIFY visualizationColorsChanged)
   Q_PROPERTY(QString highColor READ highColor WRITE setHighColor NOTIFY visualizationColorsChanged)
 public:
+  /** Default persisted theme index (``1`` = Dark). */
+  static constexpr int kDefaultThemeIndex = 1;
   /** Construct preferences with an optional settings store; the default uses Beatglass user-scope settings. */
   explicit ThemePreferences(QObject* parent = nullptr, std::unique_ptr<QSettings> settings = {});
   /** Return the persisted theme index, clamped to the six supported themes. */
@@ -46,7 +48,7 @@ signals:
   void visualizationColorsChanged();
 private:
   std::unique_ptr<QSettings> settings_;
-  int theme_index_ = 0;
+  int theme_index_ = kDefaultThemeIndex;
   bool reduce_motion_ = false;
   QString low_color_ = QStringLiteral("#38bdf8");
   QString mid_color_ = QStringLiteral("#a78bfa");

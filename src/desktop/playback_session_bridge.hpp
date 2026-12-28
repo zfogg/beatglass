@@ -1,14 +1,14 @@
 #pragma once
+#include "audio/playback_session.hpp"
 #include "beatglass/core/playback_session.hpp"
 #include <QObject>
 #include <QString>
-#include <QUrl>
 #include <QStringList>
+#include <QUrl>
 #include <memory>
-#ifdef _WIN32
-#include "platform/windows_playback_session.hpp"
-#endif
-/** GUI-thread control bridge for the core playback seek/session contract. */
+
+/** GUI-thread control bridge for the core playback seek/session contract.
+ * Uses the link-time OS playback backend selected by CMake under ``src/desktop/platform/``. */
 class PlaybackSessionBridge final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QString state READ state NOTIFY stateChanged)
@@ -57,8 +57,7 @@ private:
   int device_id_{-1};
   bool native_running_{};
   QString native_error_;
-  qulonglong native_epoch_{}; int native_rate_{}, native_channels_{}, native_max_samples_{};
-#ifdef _WIN32
-  std::unique_ptr<beatglass::windows::WindowsPlaybackSession> native_;
-#endif
+  qulonglong native_epoch_{};
+  int native_rate_{}, native_channels_{}, native_max_samples_{};
+  std::unique_ptr<beatglass::desktop::PlatformPlaybackSession> native_;
 };

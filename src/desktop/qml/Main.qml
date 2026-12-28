@@ -3,17 +3,44 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import Qt.labs.folderlistmodel
-import "qml" as BeatglassDesign
+import "." as BeatglassDesign
 
 ApplicationWindow {
     property alias unlockOverlay: clickThroughToggle
+    property alias overlayInteractionMode: clickThroughToggle
     property alias navigation: navigation
     id: window
     readonly property var v2Tokens: BeatglassDesign.V2Tokens
     objectName: "mainWindow"
-    visible: true
-    width: 1000; height: 700
-    minimumWidth: 600; minimumHeight: 440
+    visible: false
+    property bool startupComplete: false
+    property bool overlayScreenRecoveryInFlight: false
+    property string lastSelectedEndpointId: ""
+    width: 1080; height: 740
+    minimumWidth: 640; minimumHeight: 480
+    palette.window: window.activeBg
+    palette.windowText: window.activeFg
+    palette.base: window.activeSurface
+    palette.alternateBase: window.activeSurfaceRaised
+    palette.text: window.activeFg
+    palette.button: window.activeSurfaceRaised
+    palette.buttonText: window.activeFg
+    palette.brightText: window.activeAccent
+    palette.highlight: window.activeAccent
+    palette.highlightedText: window.activeAccentText
+    palette.placeholderText: window.activeMuted
+    palette.mid: window.activeBorder
+    palette.dark: window.activeBorder
+    palette.light: window.activeSurfaceRaised
+    palette.toolTipBase: window.activeSurfaceRaised
+    palette.toolTipText: window.activeFg
+    function urlToLocalPath(u) {
+        if (!u) return ""
+        if (typeof u.toLocalFile === "function") return u.toLocalFile()
+        const s = u.toString()
+        if (s.indexOf("file://") === 0) return decodeURIComponent(s.slice(7))
+        return s
+    }
     // v2 shell breakpoints. Resizing never changes the selected page/source.
     readonly property bool compactWindow: width < 760
     readonly property bool narrowWindow: width < 900
@@ -34,11 +61,11 @@ ApplicationWindow {
     readonly property bool analysisResultMatchesSelection: analysisJobBridge !== null
         && selectedAudioUrl.toString() !== ""
         && analysisJobBridge.sourcePath !== ""
-        && analysisJobBridge.sourcePath === selectedAudioUrl.toLocalFile()
+        && analysisJobBridge.sourcePath === window.urlToLocalPath(selectedAudioUrl)
     property var captureMonitorBridge: typeof captureMonitor !== "undefined" ? captureMonitor : null
     property var endpointSelectionBridge: typeof endpointSelection !== "undefined" ? endpointSelection : null
     property var themePreferencesBridge: typeof themePreferences !== "undefined" ? themePreferences : null
-    property var overlayBridge: typeof macOverlayController !== "undefined" ? macOverlayController : null
+    property var overlayBridge: typeof overlayController !== "undefined" ? overlayController : (typeof macOverlayController !== "undefined" ? macOverlayController : null)
     property var storageRecoveryBridge: typeof storageRecovery !== "undefined" ? storageRecovery : null
     property bool overlayDisplaySelectionRequired: false
     property bool overlayDisplayRecoveryPending: false
@@ -659,7 +686,7 @@ ApplicationWindow {
                     : "Fresh accepted capture is available."
             window.announceCaptureRecoveryState(message + " " + freshness)
         }
-        if (focusTarget) {
+        if (focusTarget && window.startupComplete) {
             if (effectiveStale) {
                 navigation.currentIndex = 1
                 window.show()
@@ -670,6 +697,8 @@ ApplicationWindow {
         return focusTarget !== null && focusTarget !== undefined
     }
     function focusOverlayAvailabilityRecovery(message, target) {
+        if (!window.startupComplete)
+            return target !== null && target !== undefined
         navigation.currentIndex = 1
         window.show()
         window.raise()
@@ -687,6 +716,8 @@ ApplicationWindow {
         return window.focusOverlayAvailabilityRecovery(message + " Persisted settings remain retained for retry.", target)
     }
     function focusOverlayRestoredState(message, target) {
+        if (!window.startupComplete)
+            return target !== null && target !== undefined
         window.show()
         window.raise()
         window.requestActivate()
@@ -823,16 +854,29 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         onActivated: { visualizationCanvas.viewMode = "spectrum"; spectrumView.forceActiveFocus() }
     }
-    property string selectedTheme: "Light"
     readonly property bool compactHeader: width < 760
     readonly property var themeNames: ["Light", "Dark", "High contrast", "Purple", "Blue", "Yellow"]
     readonly property var themeBackgrounds: ["#f2f4ef", "#10151c", "#000000", "#251f3e", "#102c43", "#332a1b"]
+    readonly property var themeSurfaces: ["#ffffff", v2Tokens.surface, "#0d1117", "#2e274d", "#153754", "#3f3422"]
+    readonly property var themeSurfaceRaised: ["#e6ece8", v2Tokens.surfaceRaised, "#161b22", "#39315e", "#1c4568", "#4d402a"]
+    readonly property var themeBorders: ["#c5d1cc", v2Tokens.border, "#6e7681", "#544985", "#2f5f87", "#6e5c3e"]
     readonly property var themeForegrounds: ["#142c2c", "#f1f6f7", "#ffffff", "#f9f5ff", "#effaff", "#fff9e8"]
+    readonly property var themeMutedForegrounds: ["#4c6666", v2Tokens.textMuted, "#d0d7de", "#c4b8e6", "#a7cde3", "#dfd0a8"]
     readonly property var themeAccentColors: ["#126f60", "#8ee5cc", "#8cffe2", "#d4a8ff", "#75d9ff", "#ffd45e"]
+    readonly property var themeAccentTexts: ["#ffffff", "#0b1118", "#000000", "#1b1433", "#0a1d2e", "#241c0f"]
     readonly property string visualizationLowColor: themePreferencesBridge ? themePreferencesBridge.lowColor : "#38bdf8"
     readonly property string visualizationMidColor: themePreferencesBridge ? themePreferencesBridge.midColor : "#a78bfa"
     readonly property string visualizationHighColor: themePreferencesBridge ? themePreferencesBridge.highColor : "#f472b6"
     property int selectedThemeIndex: themePreferencesBridge ? themePreferencesBridge.themeIndex : 0
+    property string selectedTheme: themeNames[selectedThemeIndex]
+    readonly property color activeBg: themeBackgrounds[selectedThemeIndex]
+    readonly property color activeSurface: themeSurfaces[selectedThemeIndex]
+    readonly property color activeSurfaceRaised: themeSurfaceRaised[selectedThemeIndex]
+    readonly property color activeBorder: themeBorders[selectedThemeIndex]
+    readonly property color activeFg: themeForegrounds[selectedThemeIndex]
+    readonly property color activeMuted: themeMutedForegrounds[selectedThemeIndex]
+    readonly property color activeAccent: themeAccentColors[selectedThemeIndex]
+    readonly property color activeAccentText: themeAccentTexts[selectedThemeIndex]
     function selectThemeIndex(index) {
         const nextIndex = Math.max(0, Math.min(window.themeNames.length - 1, index))
         window.selectedThemeIndex = nextIndex
@@ -857,9 +901,10 @@ ApplicationWindow {
         if (!window.themePreferencesBridge)
             return false
         window.themePreferencesBridge.reset()
-        window.selectThemeIndex(0)
+        const defaultIndex = window.themePreferencesBridge.themeIndex
+        window.selectThemeIndex(defaultIndex)
         window.setReduceMotionPreference(false)
-        window.themePreferenceAnnouncement = "Appearance reset to Light theme with full motion."
+        window.themePreferenceAnnouncement = "Appearance reset to " + window.themeNames[defaultIndex] + " theme with full motion."
         return true
     }
     // Keep the visual selection synchronized when preferences are restored or
@@ -882,96 +927,36 @@ ApplicationWindow {
                 : "Reduced motion disabled for " + window.selectedTheme + "; standard presentation transitions restored."
         }
     }
-    Connections {
-        target: window.overlayBridge
-        function onScreenNamesChanged() {
-            if (!window.overlayBridge)
-                return
-            const wasRecoveryPending = window.overlayDisplayRecoveryPending
-            const previousIndex = window.overlayPreferredScreenIndex
-            const savedName = window.overlayPreferredDisplayName
-            const savedIndex = savedName !== "" ? window.overlayBridge.screenNames.indexOf(savedName) : -1
-            if (savedIndex >= 0) {
-                window.overlayPreferredScreenIndex = savedIndex
-                window.overlayDisplaySelectionRequired = false
-                window.overlayDisplayRecoveryPending = false
-                if (typeof overlayDisplayControl !== "undefined")
-                    overlayDisplayControl.currentIndex = savedIndex
-                if (wasRecoveryPending || previousIndex !== savedIndex) {
-                    if (window.overlayRecoveryPausedByUser)
-                        resumeOverlayRecovery.forceActiveFocus()
-                    else
-                        retryOverlay.forceActiveFocus()
-                }
-            } else {
-                window.overlayDisplaySelectionRequired = true
-                window.overlayDisplayRecoveryPending = true
+    Component.onCompleted: {
+        if (overlayBridge) {
+            if (!overlayBridge.attach(djOverlay, window)) {
                 window.overlayLaunchFallbackActive = true
+                window.overlayDisplayRecoveryPending = true
+                window.overlayDisplaySelectionRequired = true
                 window.overlayCaptureEvidenceStale = true
-                window.focusOverlayDisplayLoss()
-            }
-        }
-        function onAvailableChanged() {
-            if (!window.overlayBridge)
-                return
-            if (!window.overlayBridge.available) {
-                window.overlayOpacityEditInFlight = false
-                window.overlayPendingOpacity = -1
-                window.overlayLaunchFallbackActive = true
-                window.overlayDisplayRecoveryPending = true
-                window.overlayDisplaySelectionRequired = true
-                window.announceCaptureRecoveryState("Overlay actions disabled; control-window fallback remains available until the native overlay recovers.")
-                window.overlayWasVisibleBeforeAvailabilityLoss = window.overlayWasVisibleBeforeAvailabilityLoss || djOverlay.visible
-                if (window.overlayWasVisibleBeforeAvailabilityLoss || djOverlay.visible) {
-                    if (window.overlayBridge.hideOverlay)
-                        window.overlayBridge.hideOverlay()
-                    window.overlayHiddenByUser = false
-                    window.show()
-                    window.overlayHiddenByUser = false
-                    window.overlayDisplayRecoveryPending = true
-                    window.overlayDisplaySelectionRequired = true
-                }
-                // Keep keyboard recovery actionable after native bridge/display loss.
-                if (typeof retryOverlay !== "undefined")
-                    retryOverlay.forceActiveFocus()
             } else {
                 const synced = window.syncOverlaySettingsFromBridge()
-                window.overlayOpacityEditInFlight = false
-                window.overlayPendingOpacity = -1
-                if (synced) {
-                    window.announceCaptureRecoveryState("Overlay actions restored; native display settings are available.")
-                } else {
-                    window.focusOverlayBridgeSettingsFailure("Overlay bridge recovered, but settings remain unavailable; control-window fallback remains active.", retryOverlay)
-                }
-                if (synced && window.overlayWasVisibleBeforeAvailabilityLoss) {
-                    window.overlayWasVisibleBeforeAvailabilityLoss = false
-                    if (!window.overlayRecoveryPausedByUser) {
-                        window.recoverOverlayAfterDisplayChange()
-                        window.focusOverlayRestoredState("DJ overlay display restored; retry is available while native overlay recovery completes.", retryOverlay)
-                    }
-                    else
-                        window.announceCaptureRecoveryState("DJ overlay bridge recovered; recovery remains paused until Resume recovery is chosen.")
+                if (!synced) {
+                    window.overlayLaunchFallbackActive = true
+                    window.overlayDisplayRecoveryPending = true
+                    window.overlayDisplaySelectionRequired = true
+                    window.overlayCaptureEvidenceStale = true
                 }
             }
         }
-    }
-    Component.onCompleted: {
-        if (overlayBridge && !overlayBridge.attach(djOverlay, window)) {
-            window.focusOverlayAttachFailure("Native overlay attachment failed; control-window fallback remains active.")
-        } else {
-            const synced = window.syncOverlaySettingsFromBridge()
-            if (!synced) {
-                window.focusOverlayAttachFailure("Native overlay attached, but retained settings are unavailable; control-window fallback remains active.")
-            }
+        if (window.endpointSelectionBridge) {
+            window.lastSelectedEndpointId = window.endpointSelectionBridge.selectedEndpoint
         }
         if (window.overlayBridge && !window.captureMonitorBridge) {
             window.focusOverlayCaptureStartupFailure()
         }
-        refreshCatalog()
         if (typeof libraryPreferences !== "undefined" && libraryPreferences.folder !== "") {
             browseFolder = libraryPreferences.folder
+        } else {
             refreshCatalog()
         }
+        window.startupComplete = true
+        window.visible = true
     }
     function focusOverlayAttachFailure(message) {
         window.overlayLaunchFallbackActive = true
@@ -1208,7 +1193,7 @@ ApplicationWindow {
             return
         }
         window.browseFolder = pendingAddFolder
-        if (typeof libraryPreferences !== "undefined") libraryPreferences.folder = pendingAddFolder.toLocalFile()
+        if (typeof libraryPreferences !== "undefined") libraryPreferences.folder = window.urlToLocalPath(pendingAddFolder)
         window.refreshCatalog()
         addFolderState = "success"
         window.announceVisualizationRecovery("Library folder added; " + rows.length + " catalog entries found.")
@@ -1381,7 +1366,7 @@ ApplicationWindow {
         return accepted
     }
     function analyzeLibrarySelectionFromShortcut() {
-        const accepted = window.analysisJobBridge.submitSelectedFile(window.selectedAudioUrl.toLocalFile())
+        const accepted = window.analysisJobBridge.submitSelectedFile(window.urlToLocalPath(window.selectedAudioUrl))
         if (accepted)
             window.clearVisualizationForCaptureState("Analysis queued; previous visualization evidence is stale until fresh accepted analysis.")
         window.announceVisualizationRecovery(accepted ? "Selected audio analysis queued." : "Selected audio analysis could not be queued; check the source and retry.")
@@ -1952,6 +1937,8 @@ ApplicationWindow {
         return window.hideOverlayAndRestoreControls()
     }
     function recoverOverlayAfterDisplayChange() {
+        if (window.overlayScreenRecoveryInFlight)
+            return false
         if (!window.overlayBridge || !window.overlayBridge.available
                 || window.overlayBridge.screenNames.length === 0) {
             window.overlayDisplayRecoveryPending = true
@@ -1959,6 +1946,8 @@ ApplicationWindow {
             window.overlayLaunchFallbackActive = true
             return false
         }
+        window.overlayScreenRecoveryInFlight = true
+        try {
         const savedNameIndex = window.overlayPreferredDisplayName !== ""
             ? window.overlayBridge.screenNames.indexOf(window.overlayPreferredDisplayName) : -1
         const savedIndex = savedNameIndex >= 0 ? savedNameIndex : window.overlayPreferredScreenIndex
@@ -2011,6 +2000,9 @@ ApplicationWindow {
             window.announceCaptureRecoveryState("DJ overlay recovered on " + recoveredDisplay + " with persisted visual settings" + geometrySummary + ", including " + Math.round(window.overlayBridge.opacity * 100) + " percent opacity.")
         }
         return true
+        } finally {
+            window.overlayScreenRecoveryInFlight = false
+        }
     }
     function forgetUnavailableOverlayDisplay() {
         window.overlayPreferredDisplayName = ""
@@ -2128,24 +2120,47 @@ ApplicationWindow {
         title: "Beatglass overlay"
         onClosing: function(close) { window.handleOverlayWindowClosing(close) }
         visible: false
-        width: 310; height: 130
-        minimumWidth: 230; minimumHeight: 100
+        width: 368; height: 206
+        minimumWidth: 264; minimumHeight: 172
         color: "transparent"
+        palette.window: window.activeBg
+        palette.windowText: window.activeFg
+        palette.base: window.activeSurface
+        palette.text: window.activeFg
+        palette.button: window.activeSurfaceRaised
+        palette.buttonText: window.activeFg
+        palette.highlight: window.activeAccent
+        palette.highlightedText: window.activeAccentText
         Rectangle {
             id: overlaySurface
-            anchors.fill: parent; radius: 12
-            color: window.themeBackgrounds[window.selectedThemeIndex]
+            objectName: "overlaySurface"
+            anchors.fill: parent
+            radius: window.v2Tokens.radiusLg
+            color: window.activeSurface
+            opacity: window.overlayBridge ? Math.max(0.2, Math.min(1.0, window.overlayBridge.opacity)) : 0.94
             property color pulseColor: (window.selectedTheme === "Light" || window.selectedTheme === "Yellow")
-                ? Qt.darker(window.themeBackgrounds[window.selectedThemeIndex], 1.35)
-                : Qt.lighter(window.themeBackgrounds[window.selectedThemeIndex], 1.35)
-            border.color: pulseOpacity > 0 ? pulseColor : window.themeAccentColors[window.selectedThemeIndex]
+                ? Qt.darker(window.activeAccent, 1.25)
+                : Qt.lighter(window.activeAccent, 1.2)
+            border.color: pulseOpacity > 0 ? pulseColor : window.activeBorder
             property real pulseOpacity: 0.0
             Accessible.name: "Overlay beat pulse"
-            Accessible.role: Accessible.Status
+            Accessible.role: Accessible.StaticText
             Accessible.description: "Beat-synchronized visual metronome; " + (window.liveBridge.status === "Tracking" && isFinite(Number(window.liveBridge.tempo)) && Number(window.liveBridge.tempo) > 0 ? "tracking at " + window.liveBridge.tempo + " BPM" : "waiting for valid live BPM") + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "; reduced motion disables pulsing" : ".")
-            border.width: 1 + pulseOpacity * 3
+            border.width: 1.5 + pulseOpacity * 2.5
             Behavior on pulseOpacity { enabled: !window.themePreferencesBridge || !window.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
             Behavior on border.width { enabled: !window.themePreferencesBridge || !window.themePreferencesBridge.reduceMotion; NumberAnimation { duration: 100 } }
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.topMargin: 1
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                height: 2
+                radius: 1
+                color: window.activeAccent
+                opacity: 0.75 + overlaySurface.pulseOpacity * 0.25
+            }
             Timer {
                 id: beatPulse
                 objectName: "beatPulse"
@@ -2246,18 +2261,57 @@ ApplicationWindow {
             }
             ColumnLayout {
                 objectName: "overlayLiveEvidenceGroup"
-                anchors.fill: parent; anchors.margins: 14; spacing: 4
+                anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 11; spacing: 5
                 Accessible.name: "Overlay live evidence; Ctrl+Alt+Shift+B focuses beat pulse status"
                 Accessible.role: Accessible.Grouping
                 Accessible.description: "Capture-only DJ overlay: current live status, tempo, harmony, beat-pulse period, capture state, and recovery action. Live tempo, key, and chord estimates are provisional evidence, not calibrated certainty. Track and deck metadata are unavailable without an explicitly configured DJ-app integration. The selected output may also include system notifications and other routed audio; selecting one endpoint does not capture every device or bypassed audio path. Combined output may contain overlapping decks, so tempo, key, and chord evidence can be ambiguous. Ctrl+Alt+Shift+B focuses the beat pulse status." + (window.overlayCaptureEvidenceStale ? " Previously displayed evidence is stale until fresh capture arrives." : "")
                 ToolTip.text: "Overlay live evidence and capture recovery"
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { text: "Beatglass · " + window.liveBridge.status; color: window.themeForegrounds[window.selectedThemeIndex]; Layout.fillWidth: true; elide: Text.ElideRight; Accessible.name: "Beatglass status: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text }
+                    spacing: 8
+                    Rectangle {
+                        width: 8; height: 8; radius: 4
+                        color: window.liveBridge.status === "Tracking" ? window.activeAccent
+                             : (window.liveBridge.status === "Error" ? window.v2Tokens.danger : window.activeMuted)
+                        Layout.alignment: Qt.AlignVCenter
+                    }
+                    Label {
+                        text: "Beatglass · " + window.liveBridge.status
+                        color: window.activeFg
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        Accessible.name: "Beatglass status: " + text
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text
+                    }
                     Button {
                         id: hideOverlay
-                        text: "×"; objectName: "hideOverlay"; Accessible.name: "Hide overlay"; Accessible.role: Accessible.Button; Accessible.description: "Hide the overlay window and restore the control window"; ToolTip.text: "Hide the overlay and restore the control window"
+                        text: "×"
+                        objectName: "hideOverlay"
+                        implicitWidth: 24; implicitHeight: 24
+                        Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                        padding: 0
+                        Accessible.name: "Hide overlay"
+                        Accessible.role: Accessible.Button
+                        Accessible.description: "Hide the overlay window and restore the control window"
+                        ToolTip.text: "Hide the overlay and restore the control window"
                         visible: window.overlayBridge && !window.overlayBridge.clickThrough
+                        contentItem: Text {
+                            text: hideOverlay.text
+                            color: hideOverlay.hovered ? window.activeAccentText : window.activeFg
+                            font.pixelSize: 15
+                            font.bold: true
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: 6
+                            color: hideOverlay.hovered ? window.activeAccent : window.activeSurfaceRaised
+                            border.color: hideOverlay.activeFocus ? window.activeAccent : window.activeBorder
+                            border.width: hideOverlay.activeFocus ? 2 : 1
+                        }
                         onClicked: window.hideOverlayAndRestoreControls()
                     }
                     QtObject {
@@ -2266,33 +2320,124 @@ ApplicationWindow {
                         function clicked() { hideOverlay.clicked() }
                     }
                 }
-                Label { text: "Live evidence stale until fresh capture arrives"; objectName: "overlayStaleEvidenceBanner"; visible: window.overlayCaptureEvidenceStale; color: window.themeForegrounds[window.selectedThemeIndex]; font.bold: true; Accessible.name: "Live evidence stale"; Accessible.role: Accessible.Status; Accessible.description: "Previously displayed tempo, key, and chord values are stale until fresh capture arrives."; ToolTip.text: "Previously displayed live estimates are stale until fresh capture arrives"; Layout.fillWidth: true }
-                Label { text: "Capture-only · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable") + " · combined output; track/deck metadata unavailable"; objectName: "overlayCaptureScope"; color: window.themeForegrounds[window.selectedThemeIndex]; wrapMode: Text.WordWrap; Accessible.name: "Capture-only overlay scope"; Accessible.role: Accessible.Status; Accessible.description: "This overlay analyzes the selected output mix; capture lifecycle is " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable") + ". It does not provide track or deck metadata without an explicitly configured DJ-app integration."; ToolTip.text: "The overlay analyzes selected output audio; current capture state: " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable"); Layout.fillWidth: true }
+                Label {
+                    text: "Live evidence stale until fresh capture arrives"
+                    objectName: "overlayStaleEvidenceBanner"
+                    visible: window.overlayCaptureEvidenceStale
+                    color: window.v2Tokens.warning
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    Accessible.name: "Live evidence stale"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.description: "Previously displayed tempo, key, and chord values are stale until fresh capture arrives."
+                    ToolTip.text: "Previously displayed live estimates are stale until fresh capture arrives"
+                    Layout.fillWidth: true
+                }
+                Label {
+                    text: "Capture-only · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable") + " · combined output; track/deck metadata unavailable"
+                    objectName: "overlayCaptureScope"
+                    color: window.activeMuted
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Accessible.name: "Capture-only overlay scope"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.description: "This overlay analyzes the selected output mix; capture lifecycle is " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable") + ". It does not provide track or deck metadata without an explicitly configured DJ-app integration."
+                    ToolTip.text: "The overlay analyzes selected output audio; current capture state: " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "unavailable")
+                    Layout.fillWidth: true
+                }
                 Label {
                     objectName: "overlayEscapeHint"
                     visible: window.overlayBridge && window.overlayBridge.clickThrough
                     text: "Press Escape to unlock overlay controls"
-                    color: window.themeForegrounds[window.selectedThemeIndex]
+                    color: window.activeAccent
+                    font.pixelSize: 11
                     Accessible.name: "Overlay recovery hint"
                     Accessible.role: Accessible.StaticText
                     ToolTip.text: "Press Escape to restore overlay keyboard and pointer controls"
                     Accessible.description: text
+                    Layout.fillWidth: true
                 }
-                    Label { text: "BPM " + window.liveBridge.tempo; objectName: "overlayTempo"; color: window.themeForegrounds[window.selectedThemeIndex]; font.pixelSize: 24; font.bold: true; Accessible.name: "Overlay tempo: " + text; Accessible.role: Accessible.Status; Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready."); ToolTip.text: "Current live tempo estimate; " + (window.overlayCaptureEvidenceStale ? "stale until fresh capture" : window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready") }
-                    Label { id: overlayPulseStatus; text: "Beat pulse " + (beatPulse.running ? "active · " + beatPulse.interval + " ms · " + ((window.selectedTheme === "Light" || window.selectedTheme === "Yellow") ? "darkening" : "lightening") : (window.overlayCaptureEvidenceStale ? "idle · stale" : "idle") + " · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "capture unavailable") + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? " · reduced" : "")); objectName: "overlayPulseStatus"; color: window.themeForegrounds[window.selectedThemeIndex]; activeFocusOnTab: true; padding: 3; background: Rectangle { color: "transparent"; border.width: overlayPulseStatus.activeFocus ? 2 : 0; border.color: window.themeAccentColors[window.selectedThemeIndex]; radius: 3 } Accessible.name: "Overlay beat pulse status"; Accessible.role: Accessible.Status; Accessible.focusable: true; Accessible.description: "Beat-synchronized visual metronome status; " + window.overlayPulseAnnouncement + " " + (beatPulse.running ? "Active for valid live BPM with a " + beatPulse.interval + " millisecond period and " + ((window.selectedTheme === "Light" || window.selectedTheme === "Yellow") ? "darkening" : "lightening") + " contrast" : "Idle until a Monitoring capture bridge, valid live BPM, and full motion are available") + ". Keyboard shortcut Ctrl+Alt+Shift+B focuses this status."; ToolTip.text: "Beat-synchronized visual pulse status; Ctrl+Alt+Shift+B focuses this status" }
-                    Label { text: "Key " + window.liveBridge.key + "    Chord " + window.liveBridge.chord; objectName: "overlayHarmony"; color: window.themeForegrounds[window.selectedThemeIndex]; Accessible.name: "Overlay harmony: " + text; Accessible.role: Accessible.Status; Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready."); ToolTip.text: "Current live key and chord estimate; " + (window.overlayCaptureEvidenceStale ? "stale until fresh capture" : window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready") }
-                    Label { id: overlayCaptureStatus; text: window.captureMonitorBridge ? (window.captureMonitorBridge.status === "Error" ? "Capture error — retry monitoring" : "Capture " + window.captureMonitorBridge.status) : "Capture unavailable"; color: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]; objectName: "overlayCaptureStatus"; Accessible.name: "Overlay capture status"; Accessible.role: Accessible.Status; Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "Previously displayed evidence is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready."); ToolTip.visible: false; ToolTip.text: "Current output capture status" }
-                    Item { objectName: "captureStatus"; visible: false; readonly property string text: overlayCaptureStatus.text; Accessible.name: "Capture monitor status"; Accessible.role: Accessible.Status; Accessible.description: "Current output capture monitoring status." }
-                Button {
-                    objectName: "overlayRetryCapture"
-                    visible: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" && window.captureMonitorBridge.start
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: window.activeBorder
+                    opacity: 0.65
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Label {
+                        text: "BPM " + window.liveBridge.tempo
+                        objectName: "overlayTempo"
+                        color: window.activeFg
+                        font.pixelSize: 26
+                        font.bold: true
+                        Accessible.name: "Overlay tempo: " + text
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
+                        ToolTip.text: "Current live tempo estimate; " + (window.overlayCaptureEvidenceStale ? "stale until fresh capture" : window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+                    }
+                    Item { Layout.fillWidth: true }
+                    Label {
+                        text: "Key " + window.liveBridge.key + "  ·  Chord " + window.liveBridge.chord
+                        objectName: "overlayHarmony"
+                        color: window.activeAccent
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        Layout.alignment: Qt.AlignVCenter
+                        Accessible.name: "Overlay harmony: " + text
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "This estimate is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
+                        ToolTip.text: "Current live key and chord estimate; " + (window.overlayCaptureEvidenceStale ? "stale until fresh capture" : window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
+                    }
+                }
+                Label {
+                    id: overlayPulseStatus
+                    text: "Beat pulse " + (beatPulse.running ? "active · " + beatPulse.interval + " ms · " + ((window.selectedTheme === "Light" || window.selectedTheme === "Yellow") ? "darkening" : "lightening") : (window.overlayCaptureEvidenceStale ? "idle · stale" : "idle") + " · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "capture unavailable") + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? " · reduced" : ""))
+                    objectName: "overlayPulseStatus"
+                    color: window.activeMuted
+                    font.pixelSize: 11
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    activeFocusOnTab: true
+                    padding: 2
+                    background: Rectangle { color: "transparent"; border.width: overlayPulseStatus.activeFocus ? 2 : 0; border.color: window.activeAccent; radius: 4 }
+                    Accessible.name: "Overlay beat pulse status"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.focusable: true
+                    Accessible.description: "Beat-synchronized visual metronome status; " + window.overlayPulseAnnouncement + " " + (beatPulse.running ? "Active for valid live BPM with a " + beatPulse.interval + " millisecond period and " + ((window.selectedTheme === "Light" || window.selectedTheme === "Yellow") ? "darkening" : "lightening") + " contrast" : "Idle until a Monitoring capture bridge, valid live BPM, and full motion are available") + ". Keyboard shortcut Ctrl+Alt+Shift+B focuses this status."
+                    ToolTip.text: "Beat-synchronized visual pulse status; Ctrl+Alt+Shift+B focuses this status"
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label {
+                        id: overlayCaptureStatus
+                        text: window.captureMonitorBridge ? (window.captureMonitorBridge.status === "Error" ? "Capture error — retry monitoring" : "Capture " + window.captureMonitorBridge.status) : "Capture unavailable"
+                        color: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "#fca5a5" : window.activeMuted
+                        font.pixelSize: 11
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        objectName: "overlayCaptureStatus"
+                        Accessible.name: "Overlay capture status"
+                        Accessible.role: Accessible.StaticText
+                        Accessible.description: text + ". " + (window.overlayCaptureEvidenceStale ? "Previously displayed evidence is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
+                        ToolTip.visible: false
+                        ToolTip.text: "Current output capture status"
+                    }
+                    Item { objectName: "captureStatus"; visible: false; readonly property string text: overlayCaptureStatus.text; Accessible.name: "Capture monitor status"; Accessible.role: Accessible.StaticText; Accessible.description: "Current output capture monitoring status." }
+                    Button {
+                        objectName: "overlayRetryCapture"
+                        visible: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" && window.captureMonitorBridge.start
                         text: "Retry capture"
-                    ToolTip.visible: false
-                    ToolTip.text: "Retry monitoring the selected output source"
-                    Accessible.name: "Retry overlay capture"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Retry monitoring the selected output source; " + (window.overlayCaptureEvidenceStale ? "previous evidence is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
-                    onClicked: if (window.captureMonitorBridge) window.captureMonitorBridge.start()
+                        ToolTip.visible: false
+                        ToolTip.text: "Retry monitoring the selected output source"
+                        Accessible.name: "Retry overlay capture"
+                        Accessible.role: Accessible.Button
+                        Accessible.description: "Retry monitoring the selected output source; " + (window.overlayCaptureEvidenceStale ? "previous evidence is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
+                        onClicked: if (window.captureMonitorBridge) window.captureMonitorBridge.start()
+                    }
                 }
             }
         }
@@ -2599,6 +2744,15 @@ ApplicationWindow {
         function onChanged() { window.handleOverlayEndpointChanged() }
     }
     function handleOverlayEndpointChanged() {
+        if (!window.startupComplete || !window.endpointSelectionBridge)
+            return
+        const nextEndpoint = window.endpointSelectionBridge.selectedEndpoint
+        if (window.endpointSelectionBridge.endpoints.length > 0
+                && window.endpointSelectionBridge.status.indexOf("Error") < 0
+                && nextEndpoint === window.lastSelectedEndpointId) {
+            return
+        }
+        window.lastSelectedEndpointId = nextEndpoint
         window.overlayCaptureEvidenceStale = true
         window.overlayDisplayRecoveryPending = true
         window.clearVisualizationForCaptureState("Selection cleared because the capture endpoint changed.")
@@ -2608,14 +2762,15 @@ ApplicationWindow {
             window.announceVisualizationRecovery("No capture endpoint is available; connect a device and refresh. Overlay evidence is stale until fresh capture arrives.")
         else
             window.announceVisualizationRecovery("Capture endpoint changed; waiting for a fresh accepted snapshot. Overlay evidence is stale until fresh capture arrives.")
-        endpointSelector.forceActiveFocus()
+        if (navigation.currentIndex === 2)
+            endpointSelector.forceActiveFocus()
     }
     Connections {
         target: window.captureMonitorBridge
         function onChanged() { window.handleCaptureMonitorStatusChanged() }
     }
     function handleCaptureMonitorStatusChanged() {
-        if (!window.captureMonitorBridge)
+        if (!window.captureMonitorBridge || !window.startupComplete)
             return
         if (window.captureMonitorBridge.status === "Error") {
             window.transitionCaptureEvidence(true, "No output device or permission; retry monitoring to acquire a fresh snapshot.", retryOverlayButton)
@@ -2626,41 +2781,87 @@ ApplicationWindow {
         } else if (window.captureMonitorBridge.status === "Reacquiring") {
             window.transitionCaptureEvidence(true, "Output device reacquiring; visualization focus restored when fresh audio arrives.", overlayLiveMonitoringState)
         } else if (window.captureMonitorBridge.status === "Stopped") {
-            window.transitionCaptureEvidence(true, "Output monitoring stopped; previously displayed live evidence is stale until monitoring resumes.", overlayLiveMonitoringState)
+            window.overlayCaptureEvidenceStale = true
+            window.announceCaptureRecoveryState("Output monitoring stopped; previously displayed live evidence is stale until monitoring resumes.")
         } else if (window.captureMonitorBridge.status === "Monitoring" && window.overlayCaptureEvidenceStale && !window.overlayDisplayRecoveryPending && !window.overlayHiddenByUser && !window.overlayRecoveryPausedByUser && window.overlayRecoveryAttemptCount < window.overlayRecoveryAttemptLimit && !window.overlayLaunchFallbackActive && !window.overlayVisualStateRecoveryRequired && !window.overlayWasVisibleBeforeAvailabilityLoss) {
             window.transitionCaptureEvidence(false, "Overlay capture recovered; fresh accepted snapshot is available.", overlayLiveMonitoringState)
         }
     }
     Connections {
         target: window.overlayBridge
-        function onAvailableChanged() {
-            if (window.overlayBridge && !window.overlayBridge.available) {
+        function onScreenNamesChanged() {
+            if (!window.overlayBridge || !window.startupComplete)
+                return
+            const wasRecoveryPending = window.overlayDisplayRecoveryPending
+            const previousIndex = window.overlayPreferredScreenIndex
+            const savedName = window.overlayPreferredDisplayName
+            const savedIndex = savedName !== "" ? window.overlayBridge.screenNames.indexOf(savedName) : -1
+            if (savedIndex >= 0) {
+                window.overlayPreferredScreenIndex = savedIndex
+                window.overlayDisplaySelectionRequired = false
+                window.overlayDisplayRecoveryPending = false
+                if (typeof overlayDisplayControl !== "undefined")
+                    overlayDisplayControl.currentIndex = savedIndex
+                if (wasRecoveryPending || previousIndex !== savedIndex) {
+                    if (window.overlayRecoveryPausedByUser)
+                        resumeOverlayRecovery.forceActiveFocus()
+                    else
+                        retryOverlay.forceActiveFocus()
+                }
+            } else {
+                window.overlayDisplaySelectionRequired = true
                 window.overlayDisplayRecoveryPending = true
+                window.overlayLaunchFallbackActive = true
+                window.overlayCaptureEvidenceStale = true
+                window.focusOverlayDisplayLoss()
+            }
+        }
+        function onAvailableChanged() {
+            if (!window.overlayBridge || !window.startupComplete)
+                return
+            if (!window.overlayBridge.available) {
+                window.overlayOpacityEditInFlight = false
+                window.overlayPendingOpacity = -1
+                window.overlayLaunchFallbackActive = true
+                window.overlayDisplayRecoveryPending = true
+                window.overlayDisplaySelectionRequired = true
                 window.overlayCaptureEvidenceStale = true
                 clickThroughToggle.checked = false
+                window.overlayWasVisibleBeforeAvailabilityLoss = window.overlayWasVisibleBeforeAvailabilityLoss || djOverlay.visible
+                if (window.overlayWasVisibleBeforeAvailabilityLoss || djOverlay.visible) {
+                    if (window.overlayBridge.hideOverlay)
+                        window.overlayBridge.hideOverlay()
+                    window.overlayHiddenByUser = false
+                }
                 window.focusOverlayAvailabilityRecovery("DJ overlay unavailable; output monitoring remains unavailable until the display recovers.", retryOverlay)
-            } else if (window.overlayBridge) {
+            } else {
                 window.overlayRecoveryAttemptCount = 0
                 window.overlayRecoveryPausedByUser = false
+                window.overlayOpacityEditInFlight = false
+                window.overlayPendingOpacity = -1
                 clickThroughToggle.checked = window.overlayBridge.clickThrough
-                window.syncOverlaySettingsStateFromBridge()
+                const synced = window.syncOverlaySettingsStateFromBridge()
                 if (window.overlayBridge.screenNames.length === 0) {
                     window.focusOverlayNoDisplayRecovery()
+                } else if (!synced) {
+                    window.focusOverlayBridgeSettingsFailure("Overlay bridge recovered, but settings remain unavailable; control-window fallback remains active.", retryOverlay)
                 } else if (window.overlayDisplaySelectionRequired) {
                     window.focusOverlayAvailabilityRecovery("DJ overlay recovered; choose a display to re-enable overlay actions.", overlayDisplay)
                 } else {
                     window.overlayDisplayRecoveryPending = false
+                    if (window.overlayWasVisibleBeforeAvailabilityLoss) {
+                        window.overlayWasVisibleBeforeAvailabilityLoss = false
+                        if (!window.overlayRecoveryPausedByUser)
+                            window.recoverOverlayAfterDisplayChange()
+                    }
                     window.focusOverlayRestoredState("DJ overlay recovered; Show, Restore, and Reapply actions are available.", overlaySettingsRetentionReviewAction)
                 }
             }
         }
-    function focusOverlayNoDisplayRecovery() {
-        window.overlayDisplayRecoveryPending = true
-        window.overlayDisplaySelectionRequired = true
-        window.overlayCaptureEvidenceStale = true
-        return window.focusOverlayAvailabilityRecovery("DJ overlay recovered without a display; overlay actions remain disabled until a display is selected.", overlayDisplay)
-    }
         function onScreensChanged() {
+            if (!window.startupComplete || window.overlayScreenRecoveryInFlight)
+                return
+            const wasRecoveryPending = window.overlayDisplayRecoveryPending || window.overlayDisplaySelectionRequired
             if (window.overlayBridge && window.overlayBridge.screenNames.length > 0
                     && window.overlayBridge.displayName !== "")
                 window.overlayPreferredDisplayName = window.overlayBridge.displayName
@@ -2674,6 +2875,8 @@ ApplicationWindow {
                     window.overlayRecoveryAttemptCount = 0
                     window.overlayPreferredScreenIndex = savedIndex
                     window.overlayDisplaySelectionRequired = false
+                    if (!wasRecoveryPending)
+                        return
                     if (!window.overlayRecoveryPausedByUser)
                         window.recoverOverlayAfterDisplayChange()
                     else {
@@ -2695,13 +2898,17 @@ ApplicationWindow {
             }
         }
         function onClickThroughChanged() {
+            if (!window.startupComplete)
+                return
             window.handleOverlayInteractionStateChanged()
         }
         function onOpacityChanged() {
+            if (!window.startupComplete)
+                return
             window.handleOverlayOpacityChanged()
         }
         function onGeometryChanged() {
-            if (!window || !window.overlayBridge)
+            if (!window || !window.overlayBridge || !window.startupComplete)
                 return
             if (!window.syncOverlaySettingsStateFromBridge())
                 window.focusOverlayGeometrySyncFailure()
@@ -2712,6 +2919,12 @@ ApplicationWindow {
             }
             window.announceOverlayGeometryState()
         }
+    }
+    function focusOverlayNoDisplayRecovery() {
+        window.overlayDisplayRecoveryPending = true
+        window.overlayDisplaySelectionRequired = true
+        window.overlayCaptureEvidenceStale = true
+        return window.focusOverlayAvailabilityRecovery("DJ overlay recovered without a display; overlay actions remain disabled until a display is selected.", overlayDisplay)
     }
     function handleOverlayInteractionStateChanged() {
         window.overlaySettingsRevision += 1
@@ -2777,8 +2990,9 @@ ApplicationWindow {
             window.focusOverlayGeometrySyncFailure()
             return false
         }
-        window.overlayCaptureEvidenceStale = true
-        window.announceCaptureRecoveryState("DJ overlay geometry restored at " + geometry.width + " by " + geometry.height + " pixels. Live evidence remains stale until fresh capture arrives.")
+        if (window.liveBridge && window.liveBridge.status !== "Stopped")
+            window.overlayCaptureEvidenceStale = true
+        window.announceCaptureRecoveryState("DJ overlay geometry restored at " + geometry.width + " by " + geometry.height + " pixels." + (window.overlayCaptureEvidenceStale ? " Live evidence remains stale until fresh capture arrives." : ""))
         return true
     }
     function focusOverlayGeometrySyncFailure() {
@@ -2816,27 +3030,145 @@ ApplicationWindow {
         sortReversed: window.sortDescending
     }
     header: ToolBar {
+        implicitHeight: 56
+        background: Rectangle {
+            color: window.activeSurface
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: window.activeBorder
+            }
+        }
         RowLayout {
             anchors.fill: parent
-            Label { text: "Beatglass"; font.pixelSize: 20; font.bold: true; Layout.leftMargin: 16; Layout.rightMargin: 24; Accessible.name: "Beatglass"; Accessible.role: Accessible.Heading; ToolTip.text: "Beatglass desktop audio workspace" }
+            anchors.leftMargin: 18
+            anchors.rightMargin: 18
+            spacing: 16
+            RowLayout {
+                spacing: 10
+                Layout.alignment: Qt.AlignVCenter
+                Image {
+                    source: Qt.resolvedUrl("Main.qml").toString().indexOf("qrc:") === 0
+                        ? "qrc:/icons/beatglass.svg"
+                        : Qt.resolvedUrl("../icons/beatglass.svg")
+                    sourceSize.width: 28
+                    sourceSize.height: 28
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    smooth: true
+                    Accessible.ignored: true
+                }
+                Label {
+                    text: "Beatglass"
+                    color: window.activeFg
+                    font.pixelSize: 19
+                    font.bold: true
+                    Accessible.name: "Beatglass"
+                    Accessible.role: Accessible.Heading
+                    ToolTip.text: "Beatglass desktop audio workspace"
+                }
+            }
             TabBar {
                 id: navigation
                 objectName: "navigation"
                 property string shellStyle: "v2-rail"
-                Layout.fillWidth: true
+                Layout.preferredWidth: 312
+                Layout.minimumWidth: 240
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 4
+                background: Rectangle {
+                    color: window.activeBg
+                    border.color: window.activeBorder
+                    border.width: 1
+                    radius: 8
+                }
                 Accessible.name: "Primary navigation"
-                Accessible.role: Accessible.Toolbar
+                Accessible.role: Accessible.ToolBar
                 Accessible.description: "Switch between Library, DJ, and Settings pages. Use Ctrl+Shift+1 for Library, Ctrl+Shift+2 for DJ, or Ctrl+Shift+3 for Settings."
                 ToolTip.text: "Primary workspace navigation; current page: " + (currentIndex === 0 ? "Library" : (currentIndex === 1 ? "DJ" : (currentIndex === 2 ? "Settings" : "none")))
-                TabButton { id: libraryTab; text: "Library"; objectName: "libraryTab"; activeFocusOnTab: true; Accessible.role: Accessible.PageTab; ToolTip.text: checked ? "Library is selected; browse local audio files" : "Browse local audio files"; Accessible.name: "Library"; Accessible.description: "Browse local audio files. Shortcut Ctrl+Shift+1; focus returns to this tab."; background: Rectangle { color: libraryTab.checked ? "#273b5d" : "transparent"; border.width: libraryTab.activeFocus ? 3 : 1; border.color: libraryTab.activeFocus ? "#60a5fa" : "#718096"; radius: 5 } }
-                TabButton { id: djTab; text: "DJ"; objectName: "djTab"; activeFocusOnTab: true; Accessible.name: "DJ"; Accessible.value: checked ? "selected" : "not selected"; Accessible.description: "View live DJ controls and overlay settings. Live workspace entry in the v2 workspace rail. Shortcut Ctrl+Shift+2; focus returns to this tab."; Accessible.role: Accessible.PageTab; ToolTip.text: checked ? "DJ is selected; open live controls and overlay settings" : "Open live DJ controls and overlay settings"; background: Rectangle { color: djTab.checked ? "#273b5d" : "transparent"; border.width: djTab.activeFocus ? 3 : 1; border.color: djTab.activeFocus ? "#60a5fa" : "#718096"; radius: 5 } }
-                TabButton { id: settingsTab; text: "Settings"; objectName: "settingsTab"; activeFocusOnTab: true; Accessible.name: "Settings"; Accessible.description: "Configure appearance, audio and overlay settings. Shortcut Ctrl+Shift+3; focus returns to this tab."; Accessible.role: Accessible.PageTab; ToolTip.text: checked ? "Settings is selected; configure audio, appearance, and overlay" : "Open audio, appearance, and overlay settings"; background: Rectangle { color: settingsTab.checked ? "#273b5d" : "transparent"; border.width: settingsTab.activeFocus ? 3 : 1; border.color: settingsTab.activeFocus ? "#60a5fa" : "#718096"; radius: 5 } }
+                TabButton {
+                    id: libraryTab; text: "Library"; objectName: "libraryTab"; activeFocusOnTab: true
+                    implicitHeight: 34
+                    Accessible.role: Accessible.PageTab
+                    ToolTip.text: checked ? "Library is selected; browse local audio files" : "Browse local audio files"
+                    Accessible.name: "Library"
+                    Accessible.description: "Browse local audio files. Shortcut Ctrl+Shift+1; focus returns to this tab."
+                    contentItem: Text {
+                        text: libraryTab.text
+                        color: libraryTab.checked ? window.activeAccent : window.activeFg
+                        font.pixelSize: 13
+                        font.weight: libraryTab.checked ? Font.DemiBold : Font.Normal
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        color: libraryTab.checked ? window.activeSurfaceRaised : (libraryTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                        border.width: libraryTab.activeFocus ? 2 : (libraryTab.checked ? 1 : 0)
+                        border.color: libraryTab.activeFocus ? window.activeAccent : window.activeBorder
+                        radius: 6
+                    }
+                }
+                TabButton {
+                    id: djTab; text: "DJ"; objectName: "djTab"; activeFocusOnTab: true
+                    implicitHeight: 34
+                    Accessible.name: "DJ"
+                    Accessible.description: "View live DJ controls and overlay settings. Live workspace entry in the v2 workspace rail. Shortcut Ctrl+Shift+2; focus returns to this tab."
+                    Accessible.role: Accessible.PageTab
+                    ToolTip.text: checked ? "DJ is selected; open live controls and overlay settings" : "Open live DJ controls and overlay settings"
+                    contentItem: Text {
+                        text: djTab.text
+                        color: djTab.checked ? window.activeAccent : window.activeFg
+                        font.pixelSize: 13
+                        font.weight: djTab.checked ? Font.DemiBold : Font.Normal
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        color: djTab.checked ? window.activeSurfaceRaised : (djTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                        border.width: djTab.activeFocus ? 2 : (djTab.checked ? 1 : 0)
+                        border.color: djTab.activeFocus ? window.activeAccent : window.activeBorder
+                        radius: 6
+                    }
+                }
+                TabButton {
+                    id: settingsTab; text: "Settings"; objectName: "settingsTab"; activeFocusOnTab: true
+                    implicitHeight: 34
+                    Accessible.name: "Settings"
+                    Accessible.description: "Configure appearance, audio and overlay settings. Shortcut Ctrl+Shift+3; focus returns to this tab."
+                    Accessible.role: Accessible.PageTab
+                    ToolTip.text: checked ? "Settings is selected; configure audio, appearance, and overlay" : "Open audio, appearance, and overlay settings"
+                    contentItem: Text {
+                        text: settingsTab.text
+                        color: settingsTab.checked ? window.activeAccent : window.activeFg
+                        font.pixelSize: 13
+                        font.weight: settingsTab.checked ? Font.DemiBold : Font.Normal
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        color: settingsTab.checked ? window.activeSurfaceRaised : (settingsTab.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                        border.width: settingsTab.activeFocus ? 2 : (settingsTab.checked ? 1 : 0)
+                        border.color: settingsTab.activeFocus ? window.activeAccent : window.activeBorder
+                        radius: 6
+                    }
+                }
             }
+            Item { Layout.fillWidth: true }
             ComboBox {
                 id: themeSelector
                 objectName: "themeSelector"
                 model: window.themeNames
                 currentIndex: window.selectedThemeIndex
+                Layout.preferredWidth: 138
+                Layout.alignment: Qt.AlignVCenter
                 activeFocusOnTab: true
                 Accessible.role: Accessible.ComboBox
                 Accessible.name: "Color theme"
@@ -2846,78 +3178,12 @@ ApplicationWindow {
                     window.selectThemeIndex(currentIndex)
                 }
             }
-            Label {
-                text: "Visualization colors"
-                objectName: "visualizationColorsLabel"
-                Accessible.role: Accessible.Heading
-                Accessible.name: "Visualization colors"
-                Accessible.description: "Choose the low, mid, and high frequency colors used by waveform and FFT views."
-            }
-            Row {
-                id: visualizationColorControls
-                objectName: "visualizationColorControls"
-                spacing: 4
-                Button {
-                    id: lowColorButton; objectName: "lowVisualizationColor"; text: "Low"; activeFocusOnTab: true
-                    Accessible.name: "Low frequency visualization color"; ToolTip.text: "Choose the low-frequency color"
-                    background: Rectangle { color: window.visualizationLowColor; radius: 4; border.color: window.themeForegrounds[window.selectedThemeIndex]; border.width: 1 }
-                    onClicked: lowColorDialog.open()
-                }
-                Button {
-                    id: midColorButton; objectName: "midVisualizationColor"; text: "Mid"; activeFocusOnTab: true
-                    Accessible.name: "Mid frequency visualization color"; ToolTip.text: "Choose the mid-frequency color"
-                    background: Rectangle { color: window.visualizationMidColor; radius: 4; border.color: window.themeForegrounds[window.selectedThemeIndex]; border.width: 1 }
-                    onClicked: midColorDialog.open()
-                }
-                Button {
-                    id: highColorButton; objectName: "highVisualizationColor"; text: "High"; activeFocusOnTab: true
-                    Accessible.name: "High frequency visualization color"; ToolTip.text: "Choose the high-frequency color"
-                    background: Rectangle { color: window.visualizationHighColor; radius: 4; border.color: window.themeForegrounds[window.selectedThemeIndex]; border.width: 1 }
-                    onClicked: highColorDialog.open()
-                }
-            }
-            Switch {
-                id: reduceMotion
-                objectName: "reduceMotion"
-                text: "Reduce motion"
-                checked: window.themePreferencesBridge ? window.themePreferencesBridge.reduceMotion : false
-                activeFocusOnTab: true
-                Accessible.name: "Reduce motion"
-                Accessible.role: Accessible.CheckBox
-                Accessible.description: "Reduce animation and transition effects in the desktop presentation; currently " + (checked ? "enabled" : "disabled")
-                ToolTip.text: checked ? "Reduced motion is enabled; disable to restore transitions" : "Enable reduced motion to minimize animation and transitions"
-                onClicked: window.setReduceMotionPreference(checked)
-            }
-            Label {
-                objectName: "themePreferenceAnnouncement"
-                text: window.themePreferenceAnnouncement
-                visible: text !== ""
-                Accessible.name: "Theme preference announcement: " + text
-                Accessible.role: Accessible.Status
-                Accessible.description: "Live appearance and reduced-motion preference state."
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-            Button {
-                objectName: "resetAppearance"
-                text: "Reset appearance"
-                visible: !window.compactHeader
-                activeFocusOnTab: true
-                Accessible.name: "Reset appearance settings"
-                Accessible.role: Accessible.Button
-                Accessible.description: "Restore the default Light theme and turn off reduced motion. Current settings: " + window.selectedTheme + ", " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced motion" : "full motion") + "."
-                ToolTip.text: "Reset " + window.selectedTheme + " and " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced" : "full") + " motion to defaults"
-                onClicked: {
-                    window.resetAppearancePreferences()
-                    themeSelector.currentIndex = 0
-                    resetAppearance.forceActiveFocus()
-                }
-            }
             Row {
                 id: themePreviews
                 objectName: "themePreviews"
                 visible: !window.compactHeader
-                spacing: 3
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 5
                 Accessible.name: "Theme previews"
                 Accessible.role: Accessible.Grouping
                 Accessible.description: "Choose a color theme preview; the selected swatch is marked as selected. Current theme: " + window.selectedTheme + "."
@@ -2928,7 +3194,7 @@ ApplicationWindow {
                         id: themePreviewButton
                         required property int index
                         objectName: "themePreview" + index
-                        width: 18; height: 18
+                        width: 20; height: 20
                         padding: 0
                         checkable: true
                         activeFocusOnTab: true
@@ -2944,7 +3210,7 @@ ApplicationWindow {
                         ToolTip.text: checked ? window.themeNames[index] + " theme is selected" : "Select " + window.themeNames[index] + " theme"
                         background: Rectangle {
                             objectName: "themePreviewSurface" + index
-                            radius: 3
+                            radius: 4
                             color: window.themeBackgrounds[index]
                             border.width: window.selectedThemeIndex === index ? 2 : 1
                             border.color: window.themeAccentColors[index]
@@ -3034,7 +3300,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: 8
             TextField { id: outputPickerSearch; objectName: "outputPickerSearch"; placeholderText: "Search output devices"; activeFocusOnTab: true; Layout.fillWidth: true; Accessible.name: "Search output devices"; Accessible.description: "Filter enumerated output devices by name." }
-            Label { objectName: "outputPickerState"; text: !window.endpointSelectionBridge ? "Output discovery unavailable." : window.endpointSelectionBridge.error !== "" ? "Permission or discovery error: " + window.endpointSelectionBridge.error : window.endpointSelectionBridge.endpoints.length === 0 ? "No output devices available. Check permissions, then refresh." : "Select an output device for monitor-only capture."; Accessible.name: "Output picker state"; Accessible.role: Accessible.Status; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Label { objectName: "outputPickerState"; text: !window.endpointSelectionBridge ? "Output discovery unavailable." : window.endpointSelectionBridge.error !== "" ? "Permission or discovery error: " + window.endpointSelectionBridge.error : window.endpointSelectionBridge.endpoints.length === 0 ? "No output devices available. Check permissions, then refresh." : "Select an output device for monitor-only capture."; Accessible.name: "Output picker state"; Accessible.role: Accessible.StaticText; Layout.fillWidth: true; wrapMode: Text.WordWrap }
             ListView {
                 id: outputPickerList; objectName: "outputPickerList"; Layout.fillWidth: true; Layout.preferredHeight: 220; clip: true
                 model: window.endpointSelectionBridge ? window.endpointSelectionBridge.endpoints : []
@@ -3064,12 +3330,21 @@ ApplicationWindow {
             objectName: "libraryPage"
             property bool splitViewEnabled: window.librarySplitView
             Accessible.description: "Library workspace with browse and selected-source detail panes. Layout mode: " + window.v2LayoutMode
-            ColumnLayout {
-                anchors.fill: parent; anchors.margins: 24; spacing: 10
-                Label { text: "Library"; color: window.themeForegrounds[window.selectedThemeIndex]; font.pixelSize: 28; font.bold: true; Accessible.name: "Library"; Accessible.role: Accessible.Heading; ToolTip.text: "Browse local audio files and folders" }
+            ScrollView {
+                anchors.fill: parent
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    width: parent.width - 48
+                    x: 24
+                    y: 20
+                    spacing: 12
+                Label { text: "Library"; color: window.activeFg; font.pixelSize: 26; font.bold: true; Accessible.name: "Library"; Accessible.role: Accessible.Heading; ToolTip.text: "Browse local audio files and folders" }
                 Label {
                     objectName: "catalogStatus"
-                    text: window.browseFolder && files.count > 0 ? (files.count + " catalog entries shown. Use the search field or open a folder to browse.") : "Choose a folder to browse local audio files."
+                    color: window.activeMuted
+                    font.pixelSize: 13
+                    text: window.browseFolder.toString() !== "" && files.count > 0 ? (files.count + " catalog entries shown. Use the search field or open a folder to browse.") : "Choose a folder to browse local audio files."
                     wrapMode: Text.WordWrap; Layout.fillWidth: true
                     Accessible.name: "Library catalog status"
                     Accessible.role: Accessible.StaticText
@@ -3079,12 +3354,15 @@ ApplicationWindow {
                 Label {
                     id: librarySelectionStatus
                     objectName: "librarySelectionStatus"
+                    color: window.activeFg
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
                     activeFocusOnTab: true
                     text: window.selectedAudioUrl.toString() === "" ? "No Library source selected." : "Selected source: " + window.selectedName
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     Accessible.name: "Library selection status: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: window.selectedAudioUrl.toString() === "" ? "No audio source is selected. Choose an audio file from the browser." : text + ". Playback and analysis actions apply to this source."
                     ToolTip.text: Accessible.description
                 }
@@ -3092,6 +3370,10 @@ ApplicationWindow {
                     id: libraryShortcutHelp
                     objectName: "libraryShortcutHelp"
                     activeFocusOnTab: true
+                    color: window.activeMuted
+                    font.pixelSize: 11
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
                     text: "Shortcuts: Ctrl+Alt+Shift+H help · Ctrl+F filter · Ctrl+Alt+Shift+Backspace clear filter · Ctrl+Alt+Shift+I folder path · Ctrl+Alt+Shift+W parent action · Ctrl+Alt+Shift+Z recursive action · Ctrl+Alt+Shift+J return action · Ctrl+Alt+Shift+B return now · Ctrl+Alt+Shift+K recursive analysis · Ctrl+Alt+Shift+U batch status · Ctrl+Alt+Shift+V recovery status · Ctrl+Alt+Shift+X admission status · Ctrl+Alt+Shift+G analysis progress · Ctrl+Alt+Shift+T analysis source · Ctrl+Alt+Shift+0 analysis freshness · Ctrl+Alt+Shift+9 analysis provenance · Ctrl+Alt+Shift+8 analysis uncertainty · Ctrl+Alt+Shift+7 analysis failure · Ctrl+Alt+Shift+6 queue progress · Ctrl+Alt+Shift+5 batch progress · Ctrl+Alt+Shift+4 batch result · Ctrl+Alt+Shift+3 publication summary · Ctrl+Alt+Shift+2 batch source · Ctrl+Alt+Shift+1 recovery action · Ctrl+Alt+Shift+F metadata error · Ctrl+Alt+L browser · Ctrl+Alt+Shift+L results · Ctrl+Alt+Shift+O sort control · Ctrl+Alt+Shift+M metadata status · Ctrl+Alt+Shift+N analysis action · Ctrl+Alt+Shift+Y playback action · Ctrl+Alt+Shift+Q refresh action · Ctrl+Alt+Shift+D folder chooser · Ctrl+Alt+Shift+C catalog status · Ctrl+Alt+Shift+E selection status · Ctrl+Alt+R recursive catalog · Ctrl+Alt+Up parent folder · Ctrl+R refresh folder · Ctrl+Alt+S reverse name order · Ctrl+Alt+Backspace clear selection"
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
@@ -3100,13 +3382,14 @@ ApplicationWindow {
                     Accessible.description: "Keyboard shortcuts for filtering, focusing results, reversing sort order, and clearing the current selection."
                     ToolTip.text: Accessible.description
                 }
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
-                Button { id: chooseFolder; text: "Choose folder…"; objectName: "chooseFolder"; activeFocusOnTab: true; Accessible.name: "Choose audio folder"; Accessible.role: Accessible.Button; Accessible.description: "Choose a local folder to browse"; ToolTip.text: "Choose a local folder to browse"; onClicked: window.openLibraryFolderChooser() }
-                    Button { id: addFolder; objectName: "addFolder"; text: "Add folder…"; activeFocusOnTab: true; Accessible.name: "Add music folder"; Accessible.description: "Choose a local music folder, validate it, and scan supported audio without changing your files."; onClicked: addFolderPicker.open() }
+                    spacing: 8
+                Button { id: chooseFolder; text: "Choose folder…"; objectName: "chooseFolder"; leftPadding: 12; rightPadding: 12; activeFocusOnTab: true; Accessible.name: "Choose audio folder"; Accessible.role: Accessible.Button; Accessible.description: "Choose a local folder to browse"; ToolTip.text: "Choose a local folder to browse"; onClicked: window.openLibraryFolderChooser() }
+                    Button { id: addFolder; objectName: "addFolder"; text: "Add folder…"; leftPadding: 12; rightPadding: 12; activeFocusOnTab: true; Accessible.name: "Add music folder"; Accessible.description: "Choose a local music folder, validate it, and scan supported audio without changing your files."; onClicked: addFolderPicker.open() }
                     Button {
                         id: addFolderRecursively
-                        text: "Add folder recursively"; objectName: "addFolderRecursively"; activeFocusOnTab: true
+                        text: "Add folder recursively"; objectName: "addFolderRecursively"; leftPadding: 12; rightPadding: 12; activeFocusOnTab: true
                         enabled: window.libraryCatalogBridge !== null && window.browseFolder.toString() !== ""
                         Accessible.name: "Add folder recursively"; Accessible.role: Accessible.Button
                         Accessible.description: "Enumerate supported audio files in this folder and all descendant folders without following links."
@@ -3142,16 +3425,18 @@ ApplicationWindow {
                         onClicked: { files.refresh(); window.refreshCatalog(); window.resetLibraryBrowserSelection("Folder contents refreshed; entry selection cleared.") }
                     }
                     Button { id: clearSavedFolder; objectName: "clearSavedFolder"; text: "Forget folder"; enabled: typeof libraryPreferences !== "undefined" && libraryPreferences.folder !== ""; Accessible.name: "Forget saved Library folder"; Accessible.description: "Clear the persisted Library folder without modifying audio files."; onClicked: { libraryPreferences.clearFolder(); window.clearSelectedAudio(); window.browseFolder = ""; window.announceVisualizationRecovery("Saved Library folder cleared; choose a folder to browse."); clearSavedFolder.forceActiveFocus() } }
-                    Label {
-                        id: folderPath
-                        objectName: "folderPath"
-                        activeFocusOnTab: true
-                        text: window.browseFolder.toString() || "No folder selected"
-                        elide: Text.ElideMiddle; Layout.fillWidth: true
-                        Accessible.name: "Current folder: " + text
-                        Accessible.role: Accessible.StaticText
-                        ToolTip.text: "Current folder path"
-                    }
+                }
+                Label {
+                    id: folderPath
+                    objectName: "folderPath"
+                    activeFocusOnTab: true
+                    color: window.activeMuted
+                    font.pixelSize: 12
+                    text: window.browseFolder.toString() || "No folder selected"
+                    elide: Text.ElideMiddle; Layout.fillWidth: true
+                    Accessible.name: "Current folder: " + text
+                    Accessible.role: Accessible.StaticText
+                    ToolTip.text: "Current folder path"
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -3183,7 +3468,7 @@ ApplicationWindow {
                           + " · cancelled " + window.analysisJobBridge.batchCancelledCount
                           + ((window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? " · recovery actions available below" : "")) : ""
                     Accessible.name: "Library analysis batch recovery: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: visible && (window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? text + ". Retry or discard the retained batch in the selected source panel; the prior result is cleared before retry." : visible ? text + ". Progress updates as worker outcomes are published." : "No analysis batch is active."
                     ToolTip.text: visible ? Accessible.description : "Library analysis batch status"
                     Layout.fillWidth: true
@@ -3195,7 +3480,7 @@ ApplicationWindow {
                     text: visible ? ("Library storage: " + storageRecovery.status
                           + (storageRecovery.retryableRunIds.length > 0 ? " · " + storageRecovery.retryableRunIds.length + " saved run(s)" : " · no saved runs")) : ""
                     Accessible.name: "Library storage recovery health"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: visible && (storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0)
                         ? text + ". Reopen storage before retrying or discarding saved analysis runs."
                         : visible ? text + ". Saved recovery state is synchronized with the Library controls." : "Storage recovery health is unavailable."
@@ -3208,7 +3493,7 @@ ApplicationWindow {
                     visible: window.playbackBridge !== null && window.selectedAudioUrl.toString() !== ""
                     text: visible ? ("Library playback: " + window.playbackBridge.state + (window.playbackMatchesSelection ? " · selected source" : " · another source is open")) : ""
                     Accessible.name: "Library playback recovery status"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: visible && !window.playbackMatchesSelection ? text + ". Reopen selected playback to align the source before seeking." : visible ? text + ". Playback controls operate on the selected source." : "Playback status is unavailable."
                     ToolTip.text: visible ? Accessible.description : "Library playback recovery status"
                     Layout.fillWidth: true
@@ -3216,8 +3501,14 @@ ApplicationWindow {
                 }
                 Frame {
                     objectName: "browserFrame"
-                    Layout.fillWidth: true; Layout.fillHeight: true
+                    Layout.fillWidth: true; Layout.preferredHeight: 220; Layout.minimumHeight: 160
                     visible: !window.recursiveCatalogActive
+                    background: Rectangle {
+                        color: window.activeSurface
+                        border.color: window.activeBorder
+                        border.width: 1
+                        radius: window.v2Tokens.radiusLg
+                    }
                     Accessible.name: "Library folder browser"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Browse folders and audio files in the current location."
@@ -3248,7 +3539,6 @@ ApplicationWindow {
                                 window.announceVisualizationRecovery("Moved to the parent Library folder; choose an audio source to inspect.")
                                 browser.currentIndex = -1
                                 event.accepted = true
-                                event.accepted = true
                             } else if (event.key === Qt.Key_Backspace) {
                                 window.announceVisualizationRecovery("Already at the top Library folder; parent navigation is unavailable.")
                                 event.accepted = true
@@ -3271,20 +3561,22 @@ ApplicationWindow {
                             onDoubleClicked: { browser.currentIndex = index; window.activateEntry(index); if (!fileIsDir) playSelectedTrack.click(); event.accepted = true }
                             contentItem: RowLayout {
                                 Label { text: fileName; elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.ignored: true }
-                                Label { text: fileIsDir ? "Folder" : "Audio file"; Layout.preferredWidth: 100; Accessible.ignored: true }
+                                Label { text: fileIsDir ? "Folder" : "Audio file"; color: window.activeMuted; Layout.preferredWidth: 100; Accessible.ignored: true }
                             }
                         }
                         Column {
                             anchors.centerIn: parent
                             objectName: "browserEmptyState"
                             visible: !window.browseFolder.toString() || (files.status === FolderListModel.Ready && files.count === 0)
-                            spacing: 8
+                            spacing: 10
                             Accessible.name: "Library browser empty state"
                             Accessible.role: Accessible.Grouping
                             Accessible.description: "No folder entries are available; choose a folder to recover browsing."
                             ToolTip.text: "Library browser empty or unavailable state"
                             Label {
                                 objectName: "browserEmptyMessage"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                color: window.activeMuted
                                 text: window.browserEmptyMessage()
                                 Accessible.name: "Library browser empty state: " + text
                                 Accessible.role: Accessible.StaticText
@@ -3292,84 +3584,151 @@ ApplicationWindow {
                                 ToolTip.text: "Library browser recovery state"
                             }
                             Button {
+                                id: chooseFolderEmptyButton
                                 objectName: "chooseFolderEmpty"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                implicitHeight: 34
+                                leftPadding: 18; rightPadding: 18
                                 text: "Choose folder…"
                                 Accessible.name: "Choose a folder"
                                 Accessible.role: Accessible.Button
                                 Accessible.description: "Choose a local folder to populate the Library. Current state: " + window.browserEmptyMessage()
                                 ToolTip.text: "Choose a local folder to recover the library"
-                                onClicked: { navigation.currentIndex = 0; window.announceVisualizationRecovery("Choose a Library folder dialog opened from the empty state."); folderPicker.open(); chooseFolderEmpty.forceActiveFocus() }
+                                contentItem: Text {
+                                    text: chooseFolderEmptyButton.text
+                                    color: window.activeAccentText
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 7
+                                    color: chooseFolderEmptyButton.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                                    border.width: chooseFolderEmptyButton.activeFocus ? 2 : 0
+                                    border.color: window.activeFg
+                                }
+                                onClicked: { navigation.currentIndex = 0; window.announceVisualizationRecovery("Choose a Library folder dialog opened from the empty state."); folderPicker.open(); chooseFolderEmptyButton.forceActiveFocus() }
                             }
                         }
-                        RowLayout {
-                            objectName: "playbackControls"
+                    }
+                }
+                Frame {
+                    Layout.fillWidth: true
+                    padding: 14
+                    background: Rectangle {
+                        color: window.activeSurface
+                        border.color: window.activeBorder
+                        border.width: 1
+                        radius: window.v2Tokens.radiusLg
+                    }
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        objectName: "playbackControls"
+                        Accessible.name: "Playback controls"
+                        Accessible.role: Accessible.Grouping
+                        Accessible.description: "Open, configure, and control playback for the selected audio source."
+                        ToolTip.text: window.playbackBridge ? "Playback controls; current state: " + window.playbackBridge.state : "Playback controls are unavailable"
+                        Label {
+                            text: "Playback"
+                            color: window.activeFg
+                            font.pixelSize: 15
+                            font.bold: true
+                        }
+                        Flow {
                             Layout.fillWidth: true
-                            Accessible.name: "Playback controls"
-                            Accessible.role: Accessible.Grouping
-                            Accessible.description: "Open, configure, and control playback for the selected audio source."
-                            ToolTip.text: window.playbackBridge ? "Playback controls; current state: " + window.playbackBridge.state : "Playback controls are unavailable"
-                             Button { id: openPlayback; text: "Open"; objectName: "openPlayback"; activeFocusOnTab: true; Accessible.name: "Open selected playback source"; Accessible.role: Accessible.Button; Accessible.description: window.selectedAudioUrl.toString() === "" ? "Select an audio source before opening playback" : "Open the selected audio source for playback"; ToolTip.text: "Open the selected audio source for playback"; enabled: window.selectedAudioUrl.toString() !== "" && window.playbackBridge; onClicked: { const accepted = window.playbackBridge.openSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1); if (accepted) window.clearVisualizationForCaptureState("Playback source opened; previous visualization evidence is stale until fresh accepted analysis."); window.announceCaptureRecoveryState(accepted ? "Selected Library playback source opened." : "Selected Library playback source could not be opened."); openPlayback.forceActiveFocus() } }
-                             Button { text: "Play selected"; objectName: "playSelectedTrack"; activeFocusOnTab: true; Accessible.name: "Play selected Library track"; Accessible.role: Accessible.Button; Accessible.description: window.selectedAudioUrl.toString() === "" ? "Select an audio source before starting playback" : "Open and play the selected Library source"; ToolTip.text: "Play the selected Library track"; enabled: window.selectedAudioUrl.toString() !== "" && window.playbackBridge; onClicked: { window.playSelectedLibraryTrack(); playSelectedTrack.forceActiveFocus() } }
-                             SpinBox { id: playbackSampleRate; objectName: "playbackSampleRate"; activeFocusOnTab: true; from: 8000; to: 192000; value: 44100; editable: true; Accessible.name: "Playback sample rate"; Accessible.role: Accessible.SpinBox; Accessible.description: "Native playback sample rate in hertz"; ToolTip.text: "Choose the native playback sample rate in hertz" }
-                             SpinBox { id: playbackChannels; objectName: "playbackChannels"; activeFocusOnTab: true; from: 1; to: 8; value: 2; editable: true; Accessible.name: "Playback channels"; Accessible.role: Accessible.SpinBox; Accessible.description: "Native playback channel count"; ToolTip.text: "Choose the native playback channel count" }
-                            Button { id: startNativePlayback; text: "Start native"; objectName: "startNativePlayback"; enabled: window.playbackBridge && playbackDevice.currentIndex >= 0; Accessible.name: "Start native playback"; Accessible.role: Accessible.Button; Accessible.description: window.playbackBridge ? "Start native playback at " + playbackSampleRate.value + " hertz with " + playbackChannels.value + " channels on the selected output device" : "Native playback is unavailable in this build"; ToolTip.text: "Start native playback using the selected format"; onClicked: { window.startNativePlaybackOutput(); startNativePlayback.forceActiveFocus() } }
-                             Label { text: window.playbackBridge && window.playbackBridge.nativeRunning ? "Native output active" : "Native output stopped"; objectName: "nativePlaybackState"; Accessible.name: "Native playback state: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Current native output running state" }
-                             Label { text: window.playbackBridge ? window.playbackBridge.nativeError : ""; objectName: "nativePlaybackError"; Accessible.name: "Native playback error: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Native playback error details"; visible: text !== ""; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                            Button { id: retryNativePlayback; text: "Retry native"; objectName: "retryNativePlayback"; enabled: window.playbackBridge && window.playbackBridge.nativeError !== ""; Accessible.name: "Retry native playback"; Accessible.role: Accessible.Button; Accessible.description: "Retry starting native playback after an output error"; ToolTip.text: "Retry native playback after the output error"; onClicked: { window.retryNativePlaybackOutput(); retryNativePlayback.forceActiveFocus() } }
-                             Button { text: "Reopen selected"; objectName: "reopenSelectedPlayback"; visible: window.selectedAudioUrl.toString() !== "" && window.playbackBridge && !window.playbackMatchesSelection; enabled: visible; Accessible.name: "Reopen selected playback source"; Accessible.role: Accessible.Button; Accessible.description: "Replace the current playback source with the selected audio source: " + window.selectedName; ToolTip.text: "Replace playback with the selected audio source"; onClicked: { window.reopenSelectedLibraryTrack(); reopenSelectedPlayback.forceActiveFocus() } }
+                            spacing: 8
+                            Button { id: openPlayback; text: "Open"; objectName: "openPlayback"; activeFocusOnTab: true; Accessible.name: "Open selected playback source"; Accessible.role: Accessible.Button; Accessible.description: window.selectedAudioUrl.toString() === "" ? "Select an audio source before opening playback" : "Open the selected audio source for playback"; ToolTip.text: "Open the selected audio source for playback"; enabled: window.selectedAudioUrl.toString() !== "" && window.playbackBridge; onClicked: { const accepted = window.playbackBridge.openSource(window.selectedAudioUrl, window.playbackBridge.epoch + 1); if (accepted) window.clearVisualizationForCaptureState("Playback source opened; previous visualization evidence is stale until fresh accepted analysis."); window.announceCaptureRecoveryState(accepted ? "Selected Library playback source opened." : "Selected Library playback source could not be opened."); openPlayback.forceActiveFocus() } }
+                            Button { text: "Play selected"; objectName: "playSelectedTrack"; activeFocusOnTab: true; Accessible.name: "Play selected Library track"; Accessible.role: Accessible.Button; Accessible.description: window.selectedAudioUrl.toString() === "" ? "Select an audio source before starting playback" : "Open and play the selected Library source"; ToolTip.text: "Play the selected Library track"; enabled: window.selectedAudioUrl.toString() !== "" && window.playbackBridge; onClicked: { window.playSelectedLibraryTrack(); playSelectedTrack.forceActiveFocus() } }
+                            Button { text: "Reopen selected"; objectName: "reopenSelectedPlayback"; visible: window.selectedAudioUrl.toString() !== "" && window.playbackBridge && !window.playbackMatchesSelection; enabled: visible; Accessible.name: "Reopen selected playback source"; Accessible.role: Accessible.Button; Accessible.description: "Replace the current playback source with the selected audio source: " + window.selectedName; ToolTip.text: "Replace playback with the selected audio source"; onClicked: { window.reopenSelectedLibraryTrack(); reopenSelectedPlayback.forceActiveFocus() } }
                             Button { id: pausePlayback; text: window.playbackBridge && window.playbackBridge.state === "Paused" ? "Resume" : "Pause"; objectName: "pausePlayback"; Accessible.name: text + " playback"; Accessible.role: Accessible.Button; Accessible.description: window.playbackBridge && window.playbackBridge.state === "Paused" ? "Resume the selected audio source." : "Pause the selected audio source."; ToolTip.text: "Pause or resume playback"; enabled: window.playbackBridge && (window.playbackBridge.state === "Playing" || window.playbackBridge.state === "Paused"); onClicked: { window.togglePlaybackPause(); pausePlayback.forceActiveFocus() } }
                             Button { id: stopPlayback; text: "Stop"; objectName: "stopPlayback"; Accessible.name: "Stop playback"; Accessible.role: Accessible.Button; Accessible.description: "Stop playback and clear the current source."; ToolTip.text: "Stop playback and clear the current source"; enabled: window.playbackBridge && window.playbackBridge.state !== "Stopped"; onClicked: { window.stopPlaybackWithRecovery("Playback stopped; the source is ready to reopen or select another file."); stopPlayback.forceActiveFocus() } }
-                             SpinBox { id: seekSeconds; objectName: "seekSeconds"; from: 1; to: 60; value: 5; editable: true; activeFocusOnTab: true; Accessible.name: "Seek step seconds"; Accessible.role: Accessible.SpinBox; Accessible.description: "Choose the number of seconds moved by the backward and forward seek buttons"; ToolTip.text: "Choose the playback seek step in seconds" }
                             Button { id: seekBackPlayback; text: "−" + seekSeconds.value + " s"; objectName: "seekBackPlayback"; Accessible.name: seekSeconds.value === 5 ? "Seek backward five seconds" : "Seek backward " + seekSeconds.value + " seconds"; Accessible.role: Accessible.Button; Accessible.description: "Move playback backward by the selected number of seconds at the selected sample rate"; ToolTip.text: "Seek backward " + seekSeconds.value + " seconds"; enabled: window.playbackBridge && window.playbackBridge.state !== "Stopped"; onClicked: { if (window.playbackBridge && window.playbackBridge.state !== "Stopped") { window.playbackBridge.seek(Math.max(0, window.playbackBridge.currentFrame - seekSeconds.value * playbackSampleRate.value), window.playbackBridge.epoch + 1); window.announceCaptureRecoveryState("Playback sought backward " + seekSeconds.value + " seconds."); seekBackPlayback.forceActiveFocus() } else window.announceCaptureRecoveryState("Seek backward is no longer available because playback stopped.") } }
+                            SpinBox { id: seekSeconds; objectName: "seekSeconds"; from: 1; to: 60; value: 5; editable: true; activeFocusOnTab: true; implicitWidth: 110; Accessible.name: "Seek step seconds"; Accessible.role: Accessible.SpinBox; Accessible.description: "Choose the number of seconds moved by the backward and forward seek buttons"; ToolTip.text: "Choose the playback seek step in seconds" }
                             Button { id: seekForwardPlayback; text: "+" + seekSeconds.value + " s"; objectName: "seekForwardPlayback"; Accessible.name: seekSeconds.value === 5 ? "Seek forward five seconds" : "Seek forward " + seekSeconds.value + " seconds"; Accessible.role: Accessible.Button; Accessible.description: "Move playback forward by the selected number of seconds at the selected sample rate"; ToolTip.text: "Seek forward " + seekSeconds.value + " seconds"; enabled: window.playbackBridge && window.playbackBridge.state !== "Stopped"; onClicked: { if (window.playbackBridge && window.playbackBridge.state !== "Stopped") { window.playbackBridge.seek(window.playbackBridge.currentFrame + seekSeconds.value * playbackSampleRate.value, window.playbackBridge.epoch + 1); window.announceCaptureRecoveryState("Playback sought forward " + seekSeconds.value + " seconds."); seekForwardPlayback.forceActiveFocus() } else window.announceCaptureRecoveryState("Seek forward is no longer available because playback stopped.") } }
-                             SpinBox { id: seekFrame; objectName: "seekFrame"; from: 0; to: 2147483647; value: window.playbackBridge ? Math.min(seekFrame.to, window.playbackBridge.currentFrame) : 0; editable: true; enabled: window.playbackBridge && window.playbackBridge.state !== "Stopped"; Accessible.name: "Seek target frame"; Accessible.role: Accessible.SpinBox; Accessible.description: "Enter an audio frame and apply it as the playback position"; ToolTip.text: "Enter a source frame, then choose Seek" }
+                            SpinBox { id: seekFrame; objectName: "seekFrame"; from: 0; to: 2147483647; value: window.playbackBridge ? Math.min(seekFrame.to, window.playbackBridge.currentFrame) : 0; editable: true; implicitWidth: 130; enabled: window.playbackBridge && window.playbackBridge.state !== "Stopped"; Accessible.name: "Seek target frame"; Accessible.role: Accessible.SpinBox; Accessible.description: "Enter an audio frame and apply it as the playback position"; ToolTip.text: "Enter a source frame, then choose Seek" }
                             Button { id: seekToFrame; text: "Seek"; objectName: "seekToFrame"; enabled: seekFrame.enabled; Accessible.name: "Seek to entered frame"; Accessible.role: Accessible.Button; Accessible.description: "Seek playback to the entered audio frame"; ToolTip.text: "Seek playback to the entered source frame"; onClicked: { if (window.playbackBridge && window.playbackBridge.state !== "Stopped") { window.playbackBridge.seek(seekFrame.value, window.playbackBridge.epoch + 1); window.announceCaptureRecoveryState("Playback seek requested to frame " + seekFrame.value + "."); seekToFrame.forceActiveFocus() } else window.announceCaptureRecoveryState("Seek is no longer available because playback stopped.") } }
-                             ComboBox { id: playbackDevice; objectName: "playbackDevice"; model: window.playbackBridge ? window.playbackBridge.devices : []; activeFocusOnTab: true; enabled: window.playbackBridge; Accessible.name: "Playback output device"; Accessible.role: Accessible.ComboBox; Accessible.description: currentText !== "" ? "Current output device: " + currentText + ". Choose the native playback output device." : "No output device selected. Choose the native playback output device."; ToolTip.text: "Choose the output device used for native playback"; onActivated: if (window.playbackBridge) window.playbackBridge.deviceId = window.playbackDeviceIdAt(currentIndex, currentText) }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            ComboBox { id: playbackDevice; objectName: "playbackDevice"; implicitWidth: 220; model: window.playbackBridge ? window.playbackBridge.devices : []; activeFocusOnTab: true; enabled: window.playbackBridge; Accessible.name: "Playback output device"; Accessible.role: Accessible.ComboBox; Accessible.description: currentText !== "" ? "Current output device: " + currentText + ". Choose the native playback output device." : "No output device selected. Choose the native playback output device."; ToolTip.text: "Choose the output device used for native playback"; onActivated: if (window.playbackBridge) window.playbackBridge.deviceId = window.playbackDeviceIdAt(currentIndex, currentText) }
                             Button { text: "Refresh outputs"; objectName: "refreshPlaybackDevices"; activeFocusOnTab: true; enabled: window.playbackBridge; Accessible.name: "Refresh playback outputs"; Accessible.role: Accessible.Button; Accessible.description: "Refresh native playback output devices"; ToolTip.text: "Refresh the available playback output devices"; onClicked: { window.refreshPlaybackOutputs(); playbackDevice.forceActiveFocus() } }
-                             Label { text: window.playbackBridge ? "Playback: " + window.playbackBridge.state : "Playback unavailable"; objectName: "playbackState"; Accessible.name: "Playback state: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Current native playback state" }
-                             Label { text: window.playbackBridge && window.playbackBridge.source.toString() !== "" ? "Source: " + window.playbackBridge.source.fileName : "No source opened"; objectName: "playbackSource"; Accessible.name: "Playback source: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Current playback source"; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                             Label { text: window.playbackBridge ? "Frame " + window.playbackBridge.currentFrame + " · Epoch " + window.playbackBridge.epoch : ""; objectName: "playbackPosition"; Accessible.name: "Playback position: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Current source frame and playback epoch" }
-                             Label { text: window.playbackBridge && window.playbackBridge.state !== "Stopped" ? "Seek uses audio frames; track duration is not available yet." : ""; objectName: "playbackSeekLimitation"; Accessible.name: "Playback seek limitation: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Playback seek currently uses source audio frames"; visible: text !== ""; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                             Label { text: window.playbackBridge === null ? "Seek unavailable until playback is connected" : (window.playbackBridge.state === "Stopped" ? "Seek unavailable while playback is stopped" : (!window.playbackMatchesSelection ? "Seek unavailable until the selected source is reopened" : "Seek ready for the selected source")); objectName: "playbackSeekActionStatus"; Accessible.name: "Playback seek action status: " + text; Accessible.role: Accessible.Status; Accessible.description: text + ". Seek operates on source audio frames and does not modify the source file."; ToolTip.text: "Current playback seek availability"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                             Label { text: window.playbackMatchesSelection ? "Playing selected source" : (window.selectedAudioUrl.toString() !== "" && window.playbackBridge && window.playbackBridge.source.toString() !== "" ? "Playback is on another source" : ""); objectName: "playbackSelectionStatus"; Accessible.name: "Playback selection status: " + text; Accessible.role: Accessible.Status; Accessible.description: text; ToolTip.text: "Whether playback matches the selected library source"; visible: text !== "" }
-                            Label {
-                                objectName: "playbackSourceIdentityStatus"
-                                visible: window.playbackBridge !== null && window.playbackBridge.source.toString() !== ""
-                                text: visible ? (window.playbackMatchesSelection ? "Playback source identity: selected Library source" : "Playback source identity: differs from selected Library source") : ""
-                                Accessible.name: "Playback source identity: " + text
-                                Accessible.role: Accessible.Status
-                                Accessible.description: visible ? text + ". Reopen selected playback when the identities differ; source audio remains unchanged." : "No playback source identity is available."
-                                ToolTip.text: "Playback source identity compared with Library selection"
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                            }
-                            Label {
-                                objectName: "playbackRecoveryStatus"
-                                visible: window.playbackBridge !== null && (window.playbackBridge.nativeError !== "" || !window.playbackMatchesSelection)
-                                text: visible && window.playbackBridge.nativeError !== "" ? "Playback recovery: " + window.playbackBridge.nativeError : visible ? "Playback recovery: reopen the selected source to align playback with the Library selection" : ""
-                                Accessible.name: "Playback recovery status: " + text
-                                Accessible.role: Accessible.Status
-                                Accessible.description: visible ? text + ". The selected audio source remains unchanged." : "Playback recovery is not required."
-                                ToolTip.text: "Playback recovery and source alignment status"
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                            }
+                            SpinBox { id: playbackSampleRate; objectName: "playbackSampleRate"; activeFocusOnTab: true; from: 8000; to: 192000; value: 44100; editable: true; implicitWidth: 130; Accessible.name: "Playback sample rate"; Accessible.role: Accessible.SpinBox; Accessible.description: "Native playback sample rate in hertz"; ToolTip.text: "Choose the native playback sample rate in hertz" }
+                            SpinBox { id: playbackChannels; objectName: "playbackChannels"; activeFocusOnTab: true; from: 1; to: 8; value: 2; editable: true; implicitWidth: 100; Accessible.name: "Playback channels"; Accessible.role: Accessible.SpinBox; Accessible.description: "Native playback channel count"; ToolTip.text: "Choose the native playback channel count" }
+                            Button { id: startNativePlayback; text: "Start native"; objectName: "startNativePlayback"; enabled: window.playbackBridge && playbackDevice.currentIndex >= 0; Accessible.name: "Start native playback"; Accessible.role: Accessible.Button; Accessible.description: window.playbackBridge ? "Start native playback at " + playbackSampleRate.value + " hertz with " + playbackChannels.value + " channels on the selected output device" : "Native playback is unavailable in this build"; ToolTip.text: "Start native playback using the selected format"; onClicked: { window.startNativePlaybackOutput(); startNativePlayback.forceActiveFocus() } }
+                            Button { id: retryNativePlayback; text: "Retry native"; objectName: "retryNativePlayback"; visible: window.playbackBridge && window.playbackBridge.nativeError !== ""; enabled: visible; Accessible.name: "Retry native playback"; Accessible.role: Accessible.Button; Accessible.description: "Retry starting native playback after an output error"; ToolTip.text: "Retry native playback after the output error"; onClicked: { window.retryNativePlaybackOutput(); retryNativePlayback.forceActiveFocus() } }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Label { text: window.playbackBridge ? "Playback: " + window.playbackBridge.state : "Playback unavailable"; color: window.activeFg; font.pixelSize: 12; objectName: "playbackState"; Accessible.name: "Playback state: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Current native playback state" }
+                            Label { text: window.playbackBridge && window.playbackBridge.nativeRunning ? "Native output active" : "Native output stopped"; color: window.activeMuted; font.pixelSize: 12; objectName: "nativePlaybackState"; Accessible.name: "Native playback state: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Current native output running state" }
+                            Label { text: window.playbackBridge && window.playbackBridge.source.toString() !== "" ? "Source: " + window.playbackBridge.source.fileName : "No source opened"; color: window.activeMuted; font.pixelSize: 12; objectName: "playbackSource"; Accessible.name: "Playback source: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Current playback source"; elide: Text.ElideMiddle }
+                            Label { text: window.playbackBridge ? "Frame " + window.playbackBridge.currentFrame + " · Epoch " + window.playbackBridge.epoch : ""; color: window.activeMuted; font.pixelSize: 12; objectName: "playbackPosition"; Accessible.name: "Playback position: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Current source frame and playback epoch" }
+                            Label { text: window.playbackMatchesSelection ? "Playing selected source" : (window.selectedAudioUrl.toString() !== "" && window.playbackBridge && window.playbackBridge.source.toString() !== "" ? "Playback is on another source" : ""); color: window.activeAccent; font.pixelSize: 12; objectName: "playbackSelectionStatus"; Accessible.name: "Playback selection status: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Whether playback matches the selected library source"; visible: text !== "" }
+                        }
+                        Label { text: window.playbackBridge ? window.playbackBridge.nativeError : ""; color: window.v2Tokens.danger; font.pixelSize: 12; objectName: "nativePlaybackError"; Accessible.name: "Native playback error: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Native playback error details"; visible: text !== ""; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        Label { text: window.playbackBridge && window.playbackBridge.state !== "Stopped" ? "Seek uses audio frames; track duration is not available yet." : ""; color: window.activeMuted; font.pixelSize: 12; objectName: "playbackSeekLimitation"; Accessible.name: "Playback seek limitation: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text; ToolTip.text: "Playback seek currently uses source audio frames"; visible: text !== ""; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        Label { text: window.playbackBridge === null ? "Seek unavailable until playback is connected" : (window.playbackBridge.state === "Stopped" ? "Seek unavailable while playback is stopped" : (!window.playbackMatchesSelection ? "Seek unavailable until the selected source is reopened" : "Seek ready for the selected source")); color: window.activeMuted; font.pixelSize: 12; objectName: "playbackSeekActionStatus"; Accessible.name: "Playback seek action status: " + text; Accessible.role: Accessible.StaticText; Accessible.description: text + ". Seek operates on source audio frames and does not modify the source file."; ToolTip.text: "Current playback seek availability"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                        Label {
+                            objectName: "playbackSourceIdentityStatus"
+                            visible: window.playbackBridge !== null && window.playbackBridge.source.toString() !== ""
+                            color: window.activeMuted; font.pixelSize: 12
+                            text: visible ? (window.playbackMatchesSelection ? "Playback source identity: selected Library source" : "Playback source identity: differs from selected Library source") : ""
+                            Accessible.name: "Playback source identity: " + text
+                            Accessible.role: Accessible.StaticText
+                            Accessible.description: visible ? text + ". Reopen selected playback when the identities differ; source audio remains unchanged." : "No playback source identity is available."
+                            ToolTip.text: "Playback source identity compared with Library selection"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        Label {
+                            objectName: "playbackRecoveryStatus"
+                            visible: window.playbackBridge !== null && (window.playbackBridge.nativeError !== "" || !window.playbackMatchesSelection)
+                            color: window.v2Tokens.warning; font.pixelSize: 12
+                            text: visible && window.playbackBridge.nativeError !== "" ? "Playback recovery: " + window.playbackBridge.nativeError : visible ? "Playback recovery: reopen the selected source to align playback with the Library selection" : ""
+                            Accessible.name: "Playback recovery status: " + text
+                            Accessible.role: Accessible.StaticText
+                            Accessible.description: visible ? text + ". The selected audio source remains unchanged." : "Playback recovery is not required."
+                            ToolTip.text: "Playback recovery and source alignment status"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                         }
                         Label {
                             objectName: "playbackUnavailable"
+                            color: window.activeMuted; font.pixelSize: 12
                             text: "Playback controls are unavailable in this build; metadata and analysis details remain read-only."
                             visible: !window.playbackBridge
                             Accessible.name: "Playback availability: " + text
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text + " Treat this as provisional evidence until source-linked analysis is accepted."
                             ToolTip.text: "Playback controls unavailable; metadata remains read-only"
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
                     }
+                }
+                RowLayout {
+                    visible: window.recursiveCatalogActive
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Button {
+                        id: returnToFolderBrowser
+                        objectName: "returnToFolderBrowser"
+                        visible: window.recursiveCatalogActive
+                        text: "Return to folder browser"
+                        activeFocusOnTab: true
+                        Accessible.name: "Return to folder browser"
+                        Accessible.role: Accessible.Button
+                        Accessible.description: "Close recursive results and return to the current folder browser."
+                        ToolTip.text: "Return to the current folder browser"
+                        onClicked: window.returnFromRecursiveResults()
+                    }
                     Button {
                         id: analyzeRecursiveResults
                         objectName: "analyzeRecursiveResults"
-                        anchors.left: parent.left; anchors.bottom: parent.bottom
+                        visible: window.recursiveCatalogActive
                         text: "Analyze first files (up to 2 of " + window.recursiveAudioResultCount + ")"
                         enabled: window.analysisJobBridge !== null && window.analysisJobBridge.submitSelectedFiles !== undefined && window.recursiveAudioResultCount > 0 && window.analysisJobBridge.status !== "Queued" && window.analysisJobBridge.status !== "Running"
                         Accessible.name: "Analyze recursive audio results"
@@ -3392,18 +3751,6 @@ ApplicationWindow {
                             recursiveResultsView.forceActiveFocus()
                         }
                     }
-                }
-                Button {
-                    id: returnToFolderBrowser
-                    objectName: "returnToFolderBrowser"
-                    visible: window.recursiveCatalogActive
-                    text: "Return to folder browser"
-                    activeFocusOnTab: true
-                    Accessible.name: "Return to folder browser"
-                    Accessible.role: Accessible.Button
-                    Accessible.description: "Close recursive results and return to the current folder browser."
-                    ToolTip.text: "Return to the current folder browser"
-                    onClicked: window.returnFromRecursiveResults()
                 }
                 Frame {
                     objectName: "recursiveResultsFrame"
@@ -3452,6 +3799,13 @@ ApplicationWindow {
                 Frame {
                     objectName: "selectedAudioPanel"
                     Layout.fillWidth: true
+                    padding: 14
+                    background: Rectangle {
+                        color: window.activeSurface
+                        border.color: window.activeBorder
+                        border.width: 1
+                        radius: window.v2Tokens.radiusLg
+                    }
                     Accessible.name: "Selected audio panel"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Read-only details and recovery actions for the selected audio source."
@@ -3513,7 +3867,7 @@ ApplicationWindow {
                             Accessible.description: enabled ? "Fingerprint the selected local file and queue real offline analysis." : (window.analysisJobBridge && (window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "Analysis is already active for the selected source; wait for completion or cancel before submitting again." : "Select a local audio file before queueing analysis.")
                             ToolTip.text: "Fingerprint and queue analysis for the selected audio file"
                             onClicked: {
-                                const accepted = window.analysisJobBridge.submitSelectedFile(window.selectedAudioUrl.toLocalFile())
+                                const accepted = window.analysisJobBridge.submitSelectedFile(window.urlToLocalPath(window.selectedAudioUrl))
                                 if (accepted)
                                     window.clearVisualizationForCaptureState("Fresh Library analysis queued; previous visualization evidence is stale until completion.")
                                 window.announceVisualizationRecovery(accepted ? "Selected audio analysis queued." : "Selected audio analysis could not be queued; check the source and retry.")
@@ -3527,7 +3881,7 @@ ApplicationWindow {
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                             Accessible.name: "Audio metadata status: " + text
                             ToolTip.text: "Current metadata status"
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: window.metadataStatus.indexOf("Error:") === 0 ? text + ". Retry metadata is available for this selected source." : text
                         }
                         Button {
@@ -3556,7 +3910,7 @@ ApplicationWindow {
                             text: "Metadata could not be read. Retry this file or clear the selection and choose another source."
                             visible: window.metadataStatus.indexOf("Error:") === 0
                             Accessible.name: "Metadata error recovery guidance: " + text
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text + " Use Retry metadata to try the selected source again, or Clear selection to choose another source."
                             ToolTip.text: "Metadata error recovery guidance"
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
@@ -3590,7 +3944,7 @@ ApplicationWindow {
                             ToolTip.text: "Analysis freshness and source-link status"
                             text: window.selectedName && window.analysisJobBridge && window.analysisJobBridge.status === "Complete" ? "Analysis freshness: source-linked analysis complete." : "Analysis freshness: waiting for source-linked analysis evidence."
                             Accessible.name: "Analysis freshness: " + text
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text + (window.selectedName && window.analysisJobBridge && window.analysisJobBridge.status === "Complete" ? " This result is ready for source-linked presentation." : " Wait for accepted source-linked analysis before treating details as current.")
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
@@ -3601,7 +3955,7 @@ ApplicationWindow {
                             visible: window.analysisJobBridge !== null && window.analysisJobBridge.engineVersion !== ""
                             text: visible ? ("Analysis provenance: " + window.analysisJobBridge.engineVersion + " · " + window.analysisJobBridge.configurationId + " · " + window.analysisJobBridge.analysisMode) : ""
                             Accessible.name: "Analysis provenance: " + text
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: visible ? "Engine, configuration, and mode used for the selected analysis; this identifies the evidence provenance." : "Analysis provenance is unavailable until analysis is queued."
                             ToolTip.text: "Engine, configuration, and mode for the selected analysis"
                             Layout.fillWidth: true; wrapMode: Text.WordWrap
@@ -3613,7 +3967,7 @@ ApplicationWindow {
                                   ? "Select an audio source to inspect and play it."
                                   : "Source workflow · playback: " + (window.playbackBridge ? window.playbackBridge.state : "unavailable") + " · analysis: " + (window.analysisJobBridge === null ? "unavailable" : ((window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "in progress" : (window.analysisJobBridge.status === "Complete" ? "ready" : "retry available"))) + " · " + window.metadataStatus
                             Accessible.name: "Selected source workflow status"
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
@@ -3625,7 +3979,7 @@ ApplicationWindow {
                                 activeFocusOnTab: true
                                 Accessible.name: "Analysis progress: " + text
                                 ToolTip.text: "Current analysis progress and observed frame count"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: text
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
@@ -3647,7 +4001,7 @@ ApplicationWindow {
                                 text: visible ? ("Analysis issue: " + window.analysisJobBridge.failureReason) : ""
                                 Accessible.name: "Analysis failure reason"
                                 Accessible.description: visible ? text + ". Use Retry analysis or discard recovery when the status permits." : "No analysis failure has been reported."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3658,7 +4012,7 @@ ApplicationWindow {
                                 text: visible ? ("Recovery status: " + window.analysisJobBridge.recoveryStatus) : ""
                                 Accessible.name: "Analysis recovery status"
                                 Accessible.description: visible ? text + ". Review admission and queue status before choosing Retry or discard recovery." : "No recovery reset has been performed."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Button {
@@ -3677,7 +4031,7 @@ ApplicationWindow {
                                 text: visible ? ("Persisted recovery status: " + storageRecovery.resetStatus) : ""
                                 Accessible.name: "Persisted recovery reset status"
                                 Accessible.description: visible ? text : "No persisted recovery reset has been performed."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3710,7 +4064,7 @@ ApplicationWindow {
                                       + (typeof storageRecovery !== "undefined" && storageRecovery.analysisError !== "" ? (" · recovery: " + storageRecovery.analysisError) : "")) : ""
                                 Accessible.name: "Analysis queue progress"
                                 Accessible.description: visible ? "Live worker progress and retry state: " + text + ". Use Cancel, Retry, or discard recovery according to the reported state." : "Analysis queue progress is unavailable."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             ProgressBar {
@@ -3739,7 +4093,7 @@ ApplicationWindow {
                                 text: visible ? ("Latest batch result: " + window.analysisJobBridge.batchLastResult) : ""
                                 Accessible.name: "Latest batch analysis result"
                                 Accessible.description: visible ? text + ". This result is source-linked; review batch status for retry or discard recovery." : "No batch analysis result is available."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideRight
                             }
                             Label {
@@ -3749,7 +4103,7 @@ ApplicationWindow {
                                 visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchAcceptedCount > 0
                                 text: visible ? ("Verified batch publication: " + window.analysisJobBridge.batchResultsPublished + " result(s) published · " + window.analysisJobBridge.batchQueuedCount + " queued · " + window.analysisJobBridge.batchFailedCount + " failed · " + window.analysisJobBridge.batchCancelledCount + " cancelled") : ""
                                 Accessible.name: "Analysis batch publication summary: " + text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? "Counts distinguish results published after verification from work still queued or terminal without publication. Retry or discard recovery applies only to terminal failures." : "No analysis batch is active; no accepted items are available for publication."
                                 ToolTip.text: "Verified publication and terminal batch counts"
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
@@ -3761,7 +4115,7 @@ ApplicationWindow {
                                 visible: window.analysisJobBridge !== null && window.analysisJobBridge.batchLastSource !== ""
                                 text: visible ? "Latest published source: " + window.analysisJobBridge.batchLastSource : ""
                                 Accessible.name: "Latest published analysis source: " + text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? "Source path associated with the most recently verified published batch result. The source remains read-only and tags are never written." : "No verified batch source has been published."
                                 ToolTip.text: "Source path for the latest verified batch result"
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideMiddle
@@ -3790,7 +4144,7 @@ ApplicationWindow {
                                 visible: window.latestPublishedSourceSelectionStatus !== ""
                                 text: visible ? window.latestPublishedSourceSelectionStatus : ""
                                 Accessible.name: "Latest published source selection status"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? text + ". Metadata refresh was requested for the selected source." : "No latest published source selection has been made."
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
@@ -3802,7 +4156,7 @@ ApplicationWindow {
                                 + (visible && storageRecovery.status.indexOf("retryable recovery runs discarded") >= 0 ? " · " + storageRecovery.status : "")
                                 Accessible.name: "Persisted analysis recovery status: " + text
                                 ToolTip.text: "Saved analysis recovery status and retryable runs"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? text : "Persisted recovery status is unavailable."
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
@@ -3813,7 +4167,7 @@ ApplicationWindow {
                                 visible: window.analysisJobBridge !== null && (window.analysisJobBridge.status === "Cancelled" || window.analysisJobBridge.status === "Failed")
                                 text: visible ? (window.analysisJobBridge.status + " analysis retained for recovery. Use Retry batch to resume accepted work or Discard batch to clear the terminal state.") : ""
                                 Accessible.name: "Analysis recovery next action: " + text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? "The terminal analysis state remains actionable; " + window.analysisJobBridge.batchAcceptedCount + " accepted item(s) can be retried, or discard can clear recovery metadata without changing source audio." : "No terminal analysis recovery action is pending."
                                 ToolTip.text: "Retry or discard the retained analysis recovery state"
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
@@ -3824,7 +4178,7 @@ ApplicationWindow {
                                 text: visible ? ("Persisted retry decision: " + storageRecovery.status) : ""
                                 Accessible.name: "Persisted retry rejection reason"
                                 Accessible.description: visible ? text : "No persisted retry rejection has been reported."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 ToolTip.text: "Why persisted analysis was kept retryable instead of being started"
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
@@ -3836,7 +4190,7 @@ ApplicationWindow {
                                 text: visible ? ("Analysis admission: " + storageRecovery.analysisStatus) : ""
                                 Accessible.name: "Analysis admission status"
                                 Accessible.description: visible ? text + ". Queued or running work can be cancelled; terminal failures can be retried or discarded." : "Analysis admission status is unavailable."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3845,7 +4199,7 @@ ApplicationWindow {
                                 text: visible ? storageRecovery.analysisError : ""
                                 Accessible.name: "Analysis queue error"
                                 Accessible.description: visible ? text : "No analysis queue error is present."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3853,7 +4207,7 @@ ApplicationWindow {
                                 visible: typeof storageRecovery !== "undefined" && storageRecovery.analysisFrames !== undefined
                                 text: visible ? ("Persisted analysis progress: " + storageRecovery.analysisFrames + " frames") : ""
                                 Accessible.name: "Persisted analysis progress"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3862,7 +4216,7 @@ ApplicationWindow {
                                 text: visible ? (storageRecovery.cacheHit ? "Cached analysis ready" : "No cached analysis for the requested identity") : ""
                                 Accessible.name: "Analysis cache status"
                                 Accessible.description: visible ? text : "Analysis cache status is unavailable."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3871,7 +4225,7 @@ ApplicationWindow {
                                 text: visible ? ("Cached result: " + storageRecovery.cachedResult) : ""
                                 Accessible.name: "Cached analysis result"
                                 Accessible.description: visible ? text : "No completed cached analysis result is selected."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideRight
                             }
                             Label {
@@ -3880,7 +4234,7 @@ ApplicationWindow {
                                 text: visible ? ("Worker result: " + window.analysisJobBridge.result) : ""
                                 Accessible.name: "Worker analysis result"
                                 Accessible.description: visible ? text : "No worker analysis result is available."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideRight
                             }
                             Label {
@@ -3890,7 +4244,7 @@ ApplicationWindow {
                                       + (window.analysisJobBridge.canRetry ? " · retry available" : "")) : ""
                                 Accessible.name: "Analysis queue outcome"
                                 Accessible.description: visible ? text : "Analysis queue outcome is unavailable."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3899,7 +4253,7 @@ ApplicationWindow {
                                 text: visible && storageRecovery.status.indexOf("error") >= 0 ? "Analysis recovery unavailable: check storage configuration." : visible && storageRecovery.recoveryAvailable ? "Analysis recovery available: retryable persisted work is waiting." : "Analysis recovery is clear."
                                 Accessible.name: "Analysis recovery guidance"
                                 Accessible.description: text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3908,7 +4262,7 @@ ApplicationWindow {
                                 text: visible ? ("Storage transition: " + storageRecovery.status + ". Persisted recovery controls were refreshed for this database state.") : ""
                                 Accessible.name: "Storage transition status"
                                 Accessible.description: visible ? text : "No storage transition is active."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3917,7 +4271,7 @@ ApplicationWindow {
                                 text: visible ? ("Persisted retry outcome: " + storageRecovery.retryableRunIds.length + " retryable run(s)") : ""
                                 Accessible.name: "Persisted retry outcome"
                                 Accessible.description: visible ? text : "No persisted retryable analysis runs are available."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3926,7 +4280,7 @@ ApplicationWindow {
                                 text: visible && !window.analysisResultMatchesSelection ? "Prior analysis result hidden because the selected source changed; analyze this source to publish fresh evidence." : visible && (storageRecovery.analysisStatus === "Analysis cancelled" || storageRecovery.analysisStatus === "Analysis failed") ? "Prior analysis result cleared; retry requires fresh source evidence." : ""
                                 Accessible.name: "Analysis stale-result status"
                                 Accessible.description: visible ? text : "No stale analysis result is present."
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                             }
                             Label {
@@ -3979,7 +4333,7 @@ ApplicationWindow {
                                     objectName: "reanalyzeInvalidatedCache"
                                     text: "Run reanalysis"
                                     visible: window.storageRecoveryBridge && window.storageRecoveryBridge.analysisStatus === "Analysis idle · reanalysis required"
-                                    enabled: visible && window.analysisCacheIdentityReady && typeof storageRecovery !== "undefined" && storageRecovery.storageOpen === true && window.selectedAudioUrl.toLocalFile() !== ""
+                                    enabled: visible && window.analysisCacheIdentityReady && typeof storageRecovery !== "undefined" && storageRecovery.storageOpen === true && window.urlToLocalPath(window.selectedAudioUrl) !== ""
                                     Accessible.name: "Run fresh analysis"
                                     Accessible.description: "Invalidate this identity and admit fresh analysis work to the queue."
                                     onClicked: { reanalyzeCacheDialog.open(); window.announceVisualizationRecovery("Confirm fresh analysis for the selected cache identity; source audio remains unchanged.") }
@@ -3990,10 +4344,11 @@ ApplicationWindow {
                                 objectName: "reanalyzeCacheDialog"
                                 title: "Run fresh analysis?"
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 standardButtons: Dialog.Cancel | Dialog.Ok
                                 contentItem: Label { text: "This invalidates the selected cached identity and queues fresh analysis. The source audio file is not changed."; wrapMode: Text.WordWrap; Accessible.name: "Run fresh analysis confirmation"; Accessible.description: "Confirm invalidating this cache identity and queueing fresh analysis. Source audio is not changed."; Accessible.role: Accessible.StaticText }
                                 onOpened: { window.announceVisualizationRecovery("Confirm fresh analysis; source audio remains unchanged."); standardButton(Dialog.Cancel).forceActiveFocus() }
-                                onAccepted: { storageRecovery.reanalyze("reanalyze-" + cacheContent.text, window.selectedAudioUrl.toLocalFile(), cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text); window.announceVisualizationRecovery("Fresh analysis queued; source audio was not changed."); reanalyzeCacheDialog.close(); reanalyzeInvalidatedCache.forceActiveFocus() }
+                                onAccepted: { storageRecovery.reanalyze("reanalyze-" + cacheContent.text, window.urlToLocalPath(window.selectedAudioUrl), cacheContent.text, cacheEngine.text, cacheConfig.text, cacheMode.text); window.announceVisualizationRecovery("Fresh analysis queued; source audio was not changed."); reanalyzeCacheDialog.close(); reanalyzeInvalidatedCache.forceActiveFocus() }
                                 onRejected: reanalyzeInvalidatedCache.forceActiveFocus()
                             }
                             Dialog {
@@ -4001,6 +4356,7 @@ ApplicationWindow {
                                 objectName: "invalidateCacheDialog"
                                 title: "Forget cached analysis?"
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 standardButtons: Dialog.Cancel | Dialog.Ok
                                 contentItem: Label { text: "This removes only the completed cached result for the entered identity. The source audio file is not changed."; wrapMode: Text.WordWrap; Accessible.name: "Forget cached analysis confirmation"; Accessible.description: "Confirm removal of the selected completed cache identity. Source audio is not modified."; Accessible.role: Accessible.StaticText }
                                 onOpened: { window.announceVisualizationRecovery("Confirm forgetting the cached result; source audio remains unchanged."); standardButton(Dialog.Cancel).forceActiveFocus() }
@@ -4029,7 +4385,7 @@ ApplicationWindow {
                                 visible: typeof storageRecovery !== "undefined"
                                 text: visible && storageRecovery.selectedRunId !== "" ? ("Recovery selection: " + storageRecovery.selectedRunId + (storageRecovery.analysisRetryable ? " · retry available" : " · waiting for terminal recovery state")) : "No persisted recovery run selected"
                                 Accessible.name: "Persisted recovery selection status"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible && storageRecovery.selectedRunId !== "" ? text + ". Retry and discard actions follow this status; source audio is never modified." : "Select a saved run to expose its recovery actions."
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
@@ -4053,7 +4409,7 @@ ApplicationWindow {
                                        + (storageRecovery.analysisStatus === "Analysis queued" || storageRecovery.analysisStatus === "Analysis running" ? " · active work" : ""))
                                     : "Select a saved run to expose recovery actions"
                                 Accessible.name: "Persisted recovery action status"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? text + ". Retry and discard never modify source audio." : "No persisted recovery action is selected."
                                 ToolTip.text: "Current persisted recovery action availability"
                                 Layout.fillWidth: true
@@ -4104,6 +4460,7 @@ ApplicationWindow {
                                 objectName: "discardAllRecoveryDialog"
                                 title: "Discard all saved analysis runs?"
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 standardButtons: Dialog.Ok | Dialog.Cancel
                                 contentItem: Label {
                                     text: "This removes " + (typeof storageRecovery !== "undefined" ? storageRecovery.retryableRunIds.length : 0) + " saved retry record(s). Source audio files are not changed."
@@ -4115,7 +4472,7 @@ ApplicationWindow {
                                 onAccepted: { if (window.storageReopenPending || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0) { window.announceVisualizationRecovery("Storage became unavailable; bulk discard was canceled. Reopen storage to refresh recovery runs."); reopenStorage.forceActiveFocus() } else { storageRecovery.discardRuns(storageRecovery.retryableRunIds); window.announceVisualizationRecovery("All saved recovery runs discarded."); discardAllPersistedRecovery.forceActiveFocus() } }
                                 onRejected: discardAllPersistedRecovery.forceActiveFocus()
                             }
-                            Label { objectName: "selectedPersistedRecoveryResetStatus"; visible: typeof storageRecovery !== "undefined" && storageRecovery.resetStatus !== undefined && storageRecovery.resetStatus !== ""; text: visible ? ("Selected recovery: " + storageRecovery.resetStatus) : ""; Accessible.name: "Selected persisted recovery status"; Accessible.description: visible ? text : "No selected persisted recovery reset has been performed."; Accessible.role: Accessible.Status; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                            Label { objectName: "selectedPersistedRecoveryResetStatus"; visible: typeof storageRecovery !== "undefined" && storageRecovery.resetStatus !== undefined && storageRecovery.resetStatus !== ""; text: visible ? ("Selected recovery: " + storageRecovery.resetStatus) : ""; Accessible.name: "Selected persisted recovery status"; Accessible.description: visible ? text : "No selected persisted recovery reset has been performed."; Accessible.role: Accessible.StaticText; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                             Dialog {
                                 id: discardRecoveryDialog
                                 objectName: "discardRecoveryDialog"
@@ -4123,6 +4480,7 @@ ApplicationWindow {
                                     ? "Discard saved analysis run " + storageRecovery.selectedRunId + "?"
                                     : "Discard saved analysis run?"
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 standardButtons: Dialog.Ok | Dialog.Cancel
                                 contentItem: Label {
                                     text: typeof storageRecovery !== "undefined" && storageRecovery.selectedRunId !== ""
@@ -4135,17 +4493,19 @@ ApplicationWindow {
                                     Accessible.description: "The selected retry record will be removed; source audio remains unchanged."
                                     Accessible.role: Accessible.StaticText
                                 }
-                    Label {
-                        objectName: "visualizationLayoutState"
-                        text: window.compactHeader ? "Compact visualization layout" : "Expanded visualization layout"
-                        Accessible.name: "Visualization layout: " + text
-                        Accessible.role: Accessible.Status
-                        Accessible.description: "Responsive visualization layout selected from the current control-window width."
-                        ToolTip.text: text
-                    }
                                 onOpened: { window.announceVisualizationRecovery("Confirm discard for persisted recovery run " + storageRecovery.selectedRunId + ". Source audio will remain unchanged."); standardButton(Dialog.Cancel).forceActiveFocus() }
                                 onAccepted: { const runId = storageRecovery.selectedRunId; if (window.storageReopenPending || storageRecovery.status === "Storage closed" || storageRecovery.status.indexOf("Storage error:") === 0) { window.announceVisualizationRecovery("Storage became unavailable; discard of " + runId + " was canceled. Reopen storage to refresh recovery runs."); reopenStorage.forceActiveFocus() } else { window.overlayPersistedDiagnosticDismissed = true; storageRecovery.discardSelectedRun(); window.clearVisualizationForCaptureState("Persisted recovery discard requested; previous visualization evidence is stale until a new accepted result."); window.announceVisualizationRecovery("Persisted recovery discard requested for " + runId + "; the status will report if active work prevents removal."); discardPersistedRecoveryButton.forceActiveFocus() } }
                                 onRejected: { const runId = storageRecovery.selectedRunId; window.announceVisualizationRecovery("Persisted recovery discard canceled for " + runId + "; selected run was kept."); discardPersistedRecoveryButton.forceActiveFocus() }
+                            }
+                            Label {
+                                objectName: "visualizationLayoutState"
+                                text: window.compactHeader ? "Compact visualization layout" : "Expanded visualization layout"
+                                color: window.activeMuted
+                                font.pixelSize: 12
+                                Accessible.name: "Visualization layout: " + text
+                                Accessible.role: Accessible.StaticText
+                                Accessible.description: "Responsive visualization layout selected from the current control-window width."
+                                ToolTip.text: text
                             }
                             Label {
                                 objectName: "analysisBatchActionStatus"
@@ -4154,7 +4514,7 @@ ApplicationWindow {
                                       + ((window.analysisJobBridge.status === "Queued" || window.analysisJobBridge.status === "Running") ? "cancel available" : "cancel unavailable")
                                       + ((window.analysisJobBridge.status === "Failed" || window.analysisJobBridge.status === "Cancelled") ? " · retry or discard available" : "")) : ""
                                 Accessible.name: "Analysis batch action status: " + text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: visible ? text + ". " + window.analysisJobBridge.batchAcceptedCount + " accepted item(s) are represented; actions retain source audio and return focus after completion." : "No analysis batch actions are available."
                                 ToolTip.text: "Current analysis batch action availability"
                                 Layout.fillWidth: true
@@ -4188,6 +4548,7 @@ ApplicationWindow {
                                 id: discardAnalysisBatchDialog
                                 objectName: "discardAnalysisBatchDialog"
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 title: "Discard analysis batch?"
                                 standardButtons: Dialog.Ok | Dialog.Cancel
                                 contentItem: Label { text: "This clears the retained batch recovery state. Source audio is not changed."; wrapMode: Text.WordWrap; Accessible.name: "Discard analysis batch confirmation"; Accessible.description: "Clear the retained batch recovery state without changing source audio. Cancel is focused first; Tab reaches the destructive OK action."; Accessible.role: Accessible.StaticText }
@@ -4241,6 +4602,7 @@ ApplicationWindow {
                             Dialog {
                                 id: discardAnalysisDialog
                                 modal: true
+                                width: Math.min(window.width - 48, 460)
                                 title: "Discard analysis recovery?"
                                 standardButtons: Dialog.Ok | Dialog.Cancel
                                 contentItem: Label { text: "This clears the retained analysis recovery state. Source audio is not changed."; wrapMode: Text.WordWrap; Accessible.name: "Discard analysis recovery confirmation"; Accessible.role: Accessible.StaticText }
@@ -4279,23 +4641,70 @@ ApplicationWindow {
                         }
                     }
                 }
+                Item { Layout.preferredHeight: 24 }
+                }
             }
         }
         Item {
             objectName: "djPage"
-            ColumnLayout {
-                anchors.fill: parent; anchors.margins: 24; spacing: 16
-                Label { text: "DJ"; font.pixelSize: 28; font.bold: true; Accessible.name: "DJ monitoring"; Accessible.role: Accessible.Heading; ToolTip.text: "Live output monitoring and visualization" }
+            ScrollView {
+                anchors.fill: parent
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    width: parent.width - 48
+                    x: 24
+                    y: 20
+                    spacing: 14
+                Label { text: "DJ"; color: window.activeFg; font.pixelSize: 26; font.bold: true; Accessible.name: "DJ monitoring"; Accessible.role: Accessible.Heading; ToolTip.text: "Live output monitoring and visualization" }
                 RowLayout {
                     objectName: "monitoringControls"
+                    Layout.fillWidth: true
+                    spacing: 12
                     Accessible.name: "Live monitoring controls"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Start, stop, or retry live output monitoring."
                     ToolTip.text: "Live monitoring controls; current state is announced when available"
-                    Button { text: window.captureMonitorBridge && window.captureMonitorBridge.status === "Monitoring" ? "Stop monitoring" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "Retry monitoring" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Starting" ? "Starting…" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Reacquiring" ? "Reacquiring…" : "Start monitoring"))); objectName: "toggleMonitoring"; activeFocusOnTab: true; enabled: !!window.captureMonitorBridge && window.captureMonitorBridge.status !== "Starting" && window.captureMonitorBridge.status !== "Reacquiring"; Accessible.name: text; Accessible.role: Accessible.Button; Accessible.description: "Start monitoring, or retry after a capture error."; ToolTip.text: window.captureMonitorBridge && window.captureMonitorBridge.status === "Monitoring" ? "Stop live output monitoring" : window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "Retry live output monitoring" : "Start live output monitoring"; onClicked: if (window.captureMonitorBridge) { if (window.captureMonitorBridge.status === "Monitoring") window.captureMonitorBridge.stop(); else window.captureMonitorBridge.start() } }
-                ColumnLayout {
-                    objectName: "monitoringStatusGroup"
+                    Button {
+                        id: toggleMonitoringButton
+                        text: window.captureMonitorBridge && window.captureMonitorBridge.status === "Monitoring" ? "Stop monitoring" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "Retry monitoring" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Starting" ? "Starting…" : (window.captureMonitorBridge && window.captureMonitorBridge.status === "Reacquiring" ? "Reacquiring…" : "Start monitoring")))
+                        objectName: "toggleMonitoring"
+                        activeFocusOnTab: true
+                        implicitHeight: 36
+                        leftPadding: 18; rightPadding: 18
+                        enabled: !!window.captureMonitorBridge && window.captureMonitorBridge.status !== "Starting" && window.captureMonitorBridge.status !== "Reacquiring"
+                        Accessible.name: text; Accessible.role: Accessible.Button; Accessible.description: "Start monitoring, or retry after a capture error."; ToolTip.text: window.captureMonitorBridge && window.captureMonitorBridge.status === "Monitoring" ? "Stop live output monitoring" : window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "Retry live output monitoring" : "Start live output monitoring"
+                        contentItem: Text {
+                            text: toggleMonitoringButton.text
+                            color: window.activeAccentText
+                            font.pixelSize: 13
+                            font.bold: true
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: 7
+                            color: toggleMonitoringButton.hovered ? Qt.lighter(window.activeAccent, 1.08) : window.activeAccent
+                            border.width: toggleMonitoringButton.activeFocus ? 2 : 0
+                            border.color: window.activeFg
+                            opacity: toggleMonitoringButton.enabled ? 1.0 : 0.5
+                        }
+                        onClicked: if (window.captureMonitorBridge) { if (window.captureMonitorBridge.status === "Monitoring") window.captureMonitorBridge.stop(); else window.captureMonitorBridge.start() }
+                    }
+                }
+                Frame {
                     Layout.fillWidth: true
+                    padding: 14
+                    background: Rectangle {
+                        color: window.activeSurface
+                        border.color: window.activeBorder
+                        border.width: 1
+                        radius: window.v2Tokens.radiusLg
+                    }
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 8
+                    objectName: "monitoringStatusGroup"
                     Accessible.name: "Live monitoring status and guidance"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Current output monitoring state and the next action needed to produce live estimates. " + (window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
@@ -4337,7 +4746,7 @@ ApplicationWindow {
                             ? "Capture health: " + window.captureMonitorBridge.status + (window.endpointSelectionBridge && window.endpointSelectionBridge.selectedEndpoint !== "" ? " · endpoint selected" : " · no endpoint selected")
                             : "Capture health: unavailable"
                         Accessible.name: "Capture health status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: text + (window.overlayCaptureEvidenceStale ? ". Live visualization evidence is stale until fresh capture arrives." : ".")
                         ToolTip.text: Accessible.description
                         wrapMode: Text.WordWrap
@@ -4345,49 +4754,82 @@ ApplicationWindow {
                     Label {
                         objectName: "outputRoutingStatus"
                         Layout.fillWidth: true
+                        color: window.activeMuted
+                        font.pixelSize: 12
                         text: "Routing: monitor-only system output capture; Beatglass does not reroute or interrupt playback."
                         Accessible.name: "Output routing status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: "The selected render endpoint is observed for analysis; playback remains owned by the source application."
                         ToolTip.text: Accessible.description
                         wrapMode: Text.WordWrap
                     }
                 }
+                }
                 RowLayout {
                     objectName: "visualizationModeControls"
+                    Layout.fillWidth: true
+                    spacing: 8
                     Accessible.name: "Visualization mode controls, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Choose waveform or frequency-domain FFT visualization; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
                     ToolTip.text: "Visualization mode controls; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending" : "overlay is ready") + "; current mode is announced when available"
                     Button {
                         id: waveformView
+                        objectName: "waveformView"
+                        text: "Waveform"
+                        checkable: true
+                        checked: visualizationCanvas.viewMode === "waveform"
                         activeFocusOnTab: true
+                        implicitHeight: 32
+                        leftPadding: 14; rightPadding: 14
                         Accessible.name: "Waveform view, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready"); Accessible.description: (checked ? "Waveform view is selected; show the selectable time-domain waveform." : "Show the selectable time-domain waveform.") + (window.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
                         ToolTip.text: "Show the time-domain waveform (Ctrl+1); " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                         onClicked: visualizationCanvas.viewMode = "waveform"
                         Keys.onRightPressed: { visualizationCanvas.viewMode = "spectrum"; spectrumView.forceActiveFocus(); event.accepted = true }
                         Keys.onLeftPressed: { visualizationCanvas.viewMode = "waveform"; event.accepted = true }
                         Keys.onEscapePressed: { visualizationCanvas.forceActiveFocus(); event.accepted = true }
+                        contentItem: Text {
+                            text: waveformView.text
+                            color: waveformView.checked ? window.activeFg : window.activeMuted
+                            font.pixelSize: 13
+                            font.weight: waveformView.checked ? Font.DemiBold : Font.Normal
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                         background: Rectangle {
-                            color: waveformView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.themeBackgrounds[window.selectedThemeIndex]
+                            color: waveformView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.activeSurfaceRaised
                             border.width: waveformView.activeFocus ? 3 : 1
-                            border.color: waveformView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : window.themeForegrounds[window.selectedThemeIndex]
+                            border.color: waveformView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : (waveformView.checked ? window.activeAccent : window.activeBorder)
                             radius: 6
                         }
                     }
                     Button {
                         id: spectrumView
+                        objectName: "spectrumView"
+                        text: "FFT"
+                        checkable: true
+                        checked: visualizationCanvas.viewMode === "spectrum"
                         activeFocusOnTab: true
+                        implicitHeight: 32
+                        leftPadding: 14; rightPadding: 14
                         Accessible.name: "FFT view, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready"); Accessible.description: (checked ? "FFT view is selected; show the selectable frequency-domain FFT." : "Show the selectable frequency-domain FFT.") + (window.overlayDisplayRecoveryPending ? " Overlay recovery is pending." : " Overlay is ready.")
                         ToolTip.text: "Show the frequency-domain FFT (Ctrl+2); " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                         onClicked: visualizationCanvas.viewMode = "spectrum"
                         Keys.onLeftPressed: { visualizationCanvas.viewMode = "waveform"; waveformView.forceActiveFocus(); event.accepted = true }
                         Keys.onRightPressed: { visualizationCanvas.viewMode = "spectrum"; event.accepted = true }
                         Keys.onEscapePressed: { visualizationCanvas.forceActiveFocus(); event.accepted = true }
+                        contentItem: Text {
+                            text: spectrumView.text
+                            color: spectrumView.checked ? window.activeFg : window.activeMuted
+                            font.pixelSize: 13
+                            font.weight: spectrumView.checked ? Font.DemiBold : Font.Normal
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                         background: Rectangle {
-                            color: spectrumView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.themeBackgrounds[window.selectedThemeIndex]
+                            color: spectrumView.checked ? Qt.darker(window.themeAccentColors[window.selectedThemeIndex], 1.8) : window.activeSurfaceRaised
                             border.width: spectrumView.activeFocus ? 3 : 1
-                            border.color: spectrumView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : window.themeForegrounds[window.selectedThemeIndex]
+                            border.color: spectrumView.activeFocus ? window.themeAccentColors[window.selectedThemeIndex] : (spectrumView.checked ? window.activeAccent : window.activeBorder)
                             radius: 6
                         }
                     }
@@ -4433,7 +4875,7 @@ ApplicationWindow {
                         && window.playbackBridge.epoch >= 0
                         && window.playbackMatchesSelection
                     activeFocusOnTab: true
-                    Keys.onLeftPressed: {
+                    Keys.onLeftPressed: function(event) {
                         if (viewMode === "spectrum") {
                             selectedSpectrumBin = Math.max(0, (selectedSpectrumBin < 0 ? 0 : selectedSpectrumBin) - 1)
                             requestPaint(); event.accepted = true; return
@@ -4443,7 +4885,7 @@ ApplicationWindow {
                         requestPaint()
                         event.accepted = true
                     }
-                    Keys.onRightPressed: {
+                    Keys.onRightPressed: function(event) {
                         if (viewMode === "spectrum") {
                             selectedSpectrumBin = Math.min(Math.max(0, renderedSpectrum.length - 1), (selectedSpectrumBin < 0 ? 0 : selectedSpectrumBin) + 1)
                             requestPaint(); event.accepted = true; return
@@ -4453,11 +4895,11 @@ ApplicationWindow {
                         requestPaint()
                         event.accepted = true
                     }
-                    Keys.onReturnPressed: { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
-                    Keys.onEnterPressed: { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
-                    Keys.onSpacePressed: { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
-                    Keys.onEscapePressed: { window.clearVisualizationPositionAndFocus(); event.accepted = true }
-                    Keys.onPressed: {
+                    Keys.onReturnPressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
+                    Keys.onEnterPressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
+                    Keys.onSpacePressed: function(event) { if (selectedPosition >= 0) clearVisualizationSelection.forceActiveFocus(); event.accepted = true }
+                    Keys.onEscapePressed: function(event) { window.clearVisualizationPositionAndFocus(); event.accepted = true }
+                    Keys.onPressed: function(event) {
                         if (event.key === Qt.Key_Home) {
                             if (viewMode === "spectrum") selectedSpectrumBin = 0
                             else selectedPosition = 0
@@ -4622,7 +5064,7 @@ ApplicationWindow {
                         return modeLabel.charAt(0).toUpperCase() + modeLabel.slice(1) + " position " + Math.round(visualizationCanvas.selectedPosition * 100) + "% selected; Enter, Space, right-click, or double-click can clear it."
                     }
                     Accessible.name: "Visualization interaction hint, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     ToolTip.text: "Current visualization selection and recovery hint; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     color: window.liveBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
@@ -4652,8 +5094,11 @@ ApplicationWindow {
                     }
                 }
                 Button {
+                    id: visualizationClearSelectionButton
                     objectName: "visualizationClearSelection"
                     enabled: visualizationCanvas.selectedPosition >= 0
+                    implicitHeight: 32
+                    leftPadding: 14; rightPadding: 14
                     text: enabled ? (window.compactHeader ? "Clear" : "Clear selection") : "No selection"
                     Accessible.name: "Clear visualization selection, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     Accessible.role: Accessible.Button
@@ -4661,9 +5106,9 @@ ApplicationWindow {
                         ? "Clear the selected waveform or FFT position; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
                         : "There is no selected waveform or FFT position to clear; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
                     ToolTip.text: (enabled ? "Clear the selected visualization position" : "No visualization position is selected") + "; capture: " + window.liveBridge.status + "; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-                    contentItem: Text { text: parent.text; color: window.themeBackgrounds[window.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1 : 0.65 }
-                    background: Rectangle { color: window.themeForegrounds[window.selectedThemeIndex]; radius: 5; opacity: parent.enabled ? 1 : 0.35 }
-                    Layout.preferredWidth: window.compactHeader ? 120 : 180
+                    contentItem: Text { text: visualizationClearSelectionButton.text; color: visualizationClearSelectionButton.enabled ? window.activeFg : window.activeMuted; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { color: window.activeSurfaceRaised; border.color: visualizationClearSelectionButton.enabled ? window.activeAccent : window.activeBorder; border.width: 1; radius: 6; opacity: visualizationClearSelectionButton.enabled ? 1.0 : 0.65 }
+                    Layout.preferredWidth: window.compactHeader ? 120 : 156
                     onClicked: window.clearVisualizationPositionAndFocus()
                 }
                 Label {
@@ -4671,7 +5116,7 @@ ApplicationWindow {
                     visible: window.visualizationSelectionResetReason !== ""
                     text: window.visualizationSelectionResetReason
                     Accessible.name: "Visualization selection reset status, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     ToolTip.text: "Why the visualization selection was cleared"
                     color: window.themeAccentColors[window.selectedThemeIndex]
@@ -4743,7 +5188,7 @@ ApplicationWindow {
                         ? (window.visualizationSelectionResetReason !== "" ? "Waiting for replacement analysis result; " + window.visualizationSelectionResetReason : "Waiting for an accepted analysis result")
                         : "Accepted analysis generation " + visualizationPresentation.generation + " · revision " + visualizationPresentation.revision
                     Accessible.name: "Visualization analysis handoff, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Status of the generation-gated analysis result consumed by waveform and FFT rendering."
                     ToolTip.text: "Accepted analysis generation and revision consumed by the visualization; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     color: window.themeForegrounds[window.selectedThemeIndex]
@@ -4778,7 +5223,7 @@ ApplicationWindow {
                            ? "Selected track · analysis in progress"
                            : (window.libraryAnalysisResultReady ? "Selected track · analysis ready" : "Selected track · analysis needs retry"))
                     Accessible.name: "Selected track analysis action status: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Action-oriented status for the selected Library track analysis."
                     ToolTip.text: "Selected Library track analysis action status"
                     color: window.themeForegrounds[window.selectedThemeIndex]
@@ -4836,7 +5281,7 @@ ApplicationWindow {
                         ? "FFT bin: none selected"
                         : "FFT bin " + visualizationCanvas.selectedSpectrumBin + " · magnitude " + Number(visualizationCanvas.renderedSpectrum[visualizationCanvas.selectedSpectrumBin]).toFixed(3)
                     Accessible.name: "FFT selection readout, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Selected FFT bin and its accepted spectrum magnitude; wheel and keyboard selection update this readout."
                     ToolTip.text: "Selected FFT bin and accepted magnitude"
                     color: window.themeForegrounds[window.selectedThemeIndex]
@@ -4850,7 +5295,7 @@ ApplicationWindow {
                     text: window.visualizationRecoveryAnnouncement
                     visible: text !== ""
                     Accessible.name: "Visualization recovery announcement, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Live announcement for keyboard or pointer playback recovery actions; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
                     ToolTip.text: "Latest visualization playback recovery action"
                     color: window.themeForegrounds[window.selectedThemeIndex]
@@ -4869,7 +5314,7 @@ ApplicationWindow {
                               ? "Capture retry failed · check permission and selected device"
                               : (window.captureMonitorBridge.status === "Reacquiring" ? "Capture reacquiring after a device transition" : "Capture device ready")))
                     Accessible.name: "Visualization device recovery state, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Visible no-device, permission, retry-failure, and reacquisition guidance for visualization capture. " + (window.overlayDisplayRecoveryPending ? "Overlay recovery is pending." : "Overlay is ready.")
                     ToolTip.text: "Capture device and permission recovery state; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     color: window.captureMonitorBridge && window.captureMonitorBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
@@ -4886,7 +5331,7 @@ ApplicationWindow {
                            ? "Playback snapshot cleared · " + window.visualizationSelectionResetReason
                            : "Playback source/epoch is not aligned with the accepted snapshot")
                     Accessible.name: "Visualization playback epoch feedback, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending: " : "overlay ready: ") + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Live playback source and epoch alignment for the accepted visualization snapshot; " + (window.overlayDisplayRecoveryPending ? "overlay recovery is pending." : "overlay is ready.")
                     ToolTip.text: "Playback source and epoch alignment for visualization seek; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready")
                     color: window.themeForegrounds[window.selectedThemeIndex]
@@ -4918,7 +5363,7 @@ ApplicationWindow {
                              ? "Waiting for captured audio data"
                              : "Waveform samples: " + visualizationCanvas.renderedWaveform.length + " · Spectrum bins: " + visualizationCanvas.renderedSpectrum.length)
                     Accessible.name: "Visualization data status"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     color: window.themeForegrounds[window.selectedThemeIndex]
                     font.pixelSize: window.compactHeader ? 12 : 14
@@ -4950,15 +5395,17 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                RowLayout {
+                ColumnLayout {
                     objectName: "visualizationSelectionControls"
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    spacing: window.compactHeader ? 4 : 8
+                    spacing: 8
                     Accessible.name: "Visualization position selection"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Review or clear the selected waveform or FFT position."
                     ToolTip.text: "Visualization position selection and reset"
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
                 Label {
                     objectName: "visualizationSelectionStatus"
                     text: visualizationCanvas.selectedPosition < 0 ? "No visualization position selected" : "Selected visualization position " + Math.round(visualizationCanvas.selectedPosition * 100) + "%"
@@ -4968,8 +5415,7 @@ ApplicationWindow {
                     ToolTip.text: "Current selected waveform/FFT position"
                     color: window.themeForegrounds[window.selectedThemeIndex]
                     font.pixelSize: window.compactHeader ? 12 : 14
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 240
                     wrapMode: Text.WordWrap
                 }
                 Slider {
@@ -4986,6 +5432,10 @@ ApplicationWindow {
                     onMoved: { visualizationCanvas.selectedPosition = value; visualizationCanvas.requestPaint() }
                     Layout.fillWidth: true
                 }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
                 Button {
                     objectName: "clearVisualizationSelection"
                     activeFocusOnTab: true
@@ -4997,7 +5447,7 @@ ApplicationWindow {
                     Accessible.description: "Remove the selected waveform or FFT position. Escape, Enter, Space, right-click, and double-click provide equivalent recovery paths."
                     contentItem: Text { text: parent.text; color: window.themeBackgrounds[window.selectedThemeIndex]; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1 : 0.65 }
                     background: Rectangle { color: window.themeForegrounds[window.selectedThemeIndex]; radius: 5; opacity: parent.enabled ? 1 : 0.35 }
-                    Layout.minimumWidth: window.compactHeader ? 104 : 128
+                    implicitWidth: window.compactHeader ? 104 : 128
                     onClicked: {
                         window.clearVisualizationPositionAndFocus()
                     }
@@ -5055,6 +5505,7 @@ ApplicationWindow {
                     onClicked: window.stopPlaybackWithRecovery("Playback stopped; accepted snapshot cleared.")
                 }
                 }
+                }
                 Label {
                     objectName: "visualizationRevisionStatus"
                     text: typeof visualizationPresentation === "undefined"
@@ -5074,13 +5525,12 @@ ApplicationWindow {
                     objectName: "visualizationCaptureStatus"
                     text: window.liveBridge.status === "Stopped" ? "Capture is stopped; start monitoring to populate the visualization." : "Capture is active; visualization updates from the current output stream."
                     Accessible.name: "Visualization capture status: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     ToolTip.text: "Current capture state feeding waveform and FFT data"
                     color: window.liveBridge.status === "Error" ? "#fca5a5" : window.themeForegrounds[window.selectedThemeIndex]
                     font.pixelSize: window.compactHeader ? 12 : 14
                     Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WordWrap
-                }
                 }
                 }
                 ColumnLayout {
@@ -5093,7 +5543,7 @@ ApplicationWindow {
                     Label {
                         objectName: "djStatus"; text: "Status: " + window.liveBridge.status
                         Accessible.name: "DJ monitoring status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: text
                         ToolTip.text: "Current DJ monitoring status"
                     }
@@ -5101,7 +5551,7 @@ ApplicationWindow {
                         objectName: "djEstimates"
                         text: "BPM: " + window.liveBridge.tempo + "    Key: " + window.liveBridge.key + "    Chord: " + window.liveBridge.chord
                         Accessible.name: "DJ estimates"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: text
                         ToolTip.text: "Current BPM, key, and chord estimates"
                     }
@@ -5137,9 +5587,9 @@ ApplicationWindow {
                 RowLayout {
                     objectName: "overlayActions"
                     visible: window.overlayBridge !== null
-                    Accessible.name: "Overlay actions"
+                    Accessible.name: "Overlay actions: " + (window.overlayBridge && window.overlayBridge.available
                         ? (window.overlayHiddenByUser ? "available; hidden by user" : "available") + (window.overlayDisplayRecoveryPending ? "; recovery pending" : "") + "; settings retained; revision " + window.overlaySettingsRevision + "; Ctrl+Alt+Shift+B focuses beat pulse status"
-                        : "unavailable; control-window fallback active; settings retained; Ctrl+Alt+Shift+B focuses beat pulse status"
+                        : "unavailable; control-window fallback active; settings retained; Ctrl+Alt+Shift+B focuses beat pulse status")
                     Accessible.role: Accessible.Grouping
                     Accessible.description: window.overlayLaunchFallbackActive
                         ? "Show, unlock, or hide the DJ overlay window; native overlay launch fallback is active, the control window remains available, and overlay settings are retained. Ctrl+Alt+Shift+B focuses beat pulse status."
@@ -5232,7 +5682,7 @@ ApplicationWindow {
                             model: ["Compact", "Medium", "Large"]
                             currentIndex: window.overlayPreferredSizeIndex
                             onActivated: {
-                                const sizes = [[250, 110], [310, 130], [430, 180]]
+                                const sizes = [[280, 180], [368, 206], [440, 232]]
                                 if (!window.overlayBridge || !window.overlayBridge.resizeOverlay(sizes[currentIndex][0], sizes[currentIndex][1])) window.rollbackOverlayCalibration()
                                 else window.overlayPreferredSizeIndex = currentIndex
                             }
@@ -5271,15 +5721,17 @@ ApplicationWindow {
                     objectName: "overlayShortcutHelp"
                     text: "Keyboard: Esc unlocks · Ctrl+Alt+U focuses unlock · Ctrl+Alt+I toggles click-through · Ctrl+Alt+H hides/restores · Ctrl+Alt+J focuses hide · Ctrl+Alt+W focuses show · Ctrl+Alt+Shift+W focuses restore · Ctrl+Alt+D focuses display · Ctrl+Alt+Y retries overlay · Ctrl+Alt+Shift+Y focuses retry · Ctrl+Alt+O cycles size · Ctrl+Alt+Z focuses size · Ctrl+Alt+Shift+O resets opacity · Ctrl+Alt+L focuses opacity · Ctrl+Alt+Shift+R reapplies saved settings · Ctrl+Alt+Shift+P focuses reapply · Ctrl+Alt+Shift+S reviews retained settings · Ctrl+Alt+Shift+M reviews overlay summary · Ctrl+Alt+Shift+B focuses beat pulse status"
                     Accessible.name: "Overlay keyboard shortcuts"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Keyboard shortcuts for unlocking, hiding, restoring, reapplying retained settings, reviewing the overlay summary, and focusing beat pulse status." + (window.overlayCaptureEvidenceStale ? " Live evidence is stale until fresh capture arrives." : "")
                     ToolTip.text: text
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
-                RowLayout {
+                ColumnLayout {
                     visible: window.overlayBridge !== null
                     objectName: "overlayRoutingControls"
+                    Layout.fillWidth: true
+                    spacing: 8
                     Accessible.name: window.overlayBridge
                         ? "Overlay interaction and opacity controls: " + (window.overlayBridge.clickThrough ? "click-through" : "interactive") + ", " + Math.round(window.overlayBridge.opacity * 100) + "% opacity, settings revision " + window.overlaySettingsRevision + (window.overlayCaptureEvidenceStale ? ", live evidence stale until fresh capture" : window.overlayDisplayRecoveryPending ? ", recovery pending" : "")
                         : "Overlay interaction and opacity controls: unavailable; control-window fallback active"
@@ -5345,7 +5797,7 @@ ApplicationWindow {
                             ? (window.overlayBridge.clickThrough ? "Keyboard recovery: press Escape to unlock overlay (Ctrl+Alt+U focuses Unlock)" : "Keyboard recovery: overlay controls are interactive")
                             : "Keyboard recovery unavailable"
                         Accessible.name: "Overlay keyboard recovery status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && window.overlayBridge.clickThrough
                             ? text + ". Ctrl+Alt+U also focuses Unlock overlay from the control window. Ctrl+Alt+Shift+B focuses beat pulse status."
                             : visible ? text + ". Click-through can be enabled or disabled from the overlay controls." : text
@@ -5360,7 +5812,7 @@ ApplicationWindow {
                             ? "Overlay endpoint: " + window.endpointSelectionBridge.selectedEndpoint
                             : "Overlay endpoint: none selected"
                         Accessible.name: "Overlay capture endpoint status, " + (window.overlayDisplayRecoveryPending ? "recovery pending" : "ready")
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && window.endpointSelectionBridge && window.endpointSelectionBridge.selectedEndpoint !== ""
                             ? text + ". The overlay monitors the selected system output endpoint; it does not identify individual decks." + (window.overlayDisplayRecoveryPending ? " The selected endpoint remains retained while recovery is pending." : "") + (window.captureMonitorBridge && (window.captureMonitorBridge.status === "Error" || window.captureMonitorBridge.status === "Reacquiring") ? " Live overlay evidence is stale until fresh capture arrives." : "")
                             : text + ". Choose an output endpoint before starting monitoring." + (window.overlayDisplayRecoveryPending ? " The last endpoint selection remains retained while recovery is pending." : "")
@@ -5391,7 +5843,7 @@ ApplicationWindow {
                         text: visible ? ("Overlay monitoring: " + window.liveBridge.status
                             + (window.liveBridge.status === "Tracking" ? " · live estimates updating" : " · waiting for accepted output")) : "Overlay monitoring unavailable"
                         Accessible.name: "Overlay live monitoring state, " + (window.overlayCaptureEvidenceStale ? "evidence stale until fresh capture" : window.overlayDisplayRecoveryPending ? "recovery pending" : "ready")
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && window.liveBridge.status === "Tracking"
                             ? text + ". Estimates are attributed to the monitored combined output." + (window.overlayCaptureEvidenceStale ? " Previously displayed evidence is stale until fresh capture arrives." : "") + (window.overlayDisplayRecoveryPending ? " The selected endpoint remains retained while recovery is pending." : "")
                             : visible ? text + ". The overlay remains available while capture recovers; the selected endpoint remains retained." + (window.overlayCaptureEvidenceStale ? " Live overlay evidence is stale until fresh capture arrives." : "") : text
@@ -5407,7 +5859,7 @@ ApplicationWindow {
                             ? "Monitoring paused · reacquiring selected output"
                             : "Monitoring paused · selected output unavailable"
                         Accessible.name: "Overlay capture recovery status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: text + ". No new estimates are published while the output is unavailable; retry capture after reconnecting or choosing another output."
                         ToolTip.text: Accessible.description
                         Layout.fillWidth: true
@@ -5512,13 +5964,14 @@ ApplicationWindow {
                         visible: window.overlayBridge !== null
                         text: "Track info unavailable"
                         Accessible.name: "Overlay track information unavailable"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: "The combined system output does not identify individual tracks or decks. Beatglass will not attribute metadata without a separately supported source."
                         ToolTip.text: Accessible.description
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                     }
                     Label {
+                        id: overlaySettingsRetentionStatus
                         objectName: "overlaySettingsRetentionStatus"
                         activeFocusOnTab: true
                         visible: window.overlayBridge !== null
@@ -5528,7 +5981,7 @@ ApplicationWindow {
                                 : "Overlay settings retained: display, geometry, opacity, and interaction mode")
                             : "Overlay settings retention unavailable"
                         Accessible.name: "Overlay settings retention, " + (window.overlayCaptureEvidenceStale ? "evidence stale until fresh capture" : window.overlayDisplayRecoveryPending ? "recovery pending" : "ready") + ", revision " + window.overlaySettingsRevision
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible
                             ? text + ". Persisted settings remain available to restore the native overlay or use the control-window fallback."
                             : text
@@ -5537,6 +5990,7 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                     }
                     Button {
+                        id: overlaySettingsRetentionReviewAction
                         objectName: "overlaySettingsRetentionReviewAction"
                         visible: window.overlayBridge !== null
                         text: window.overlayDisplayRecoveryPending ? "Review recovery settings" : "Review retained settings"
@@ -5562,7 +6016,7 @@ ApplicationWindow {
                             ? (visualizationCanvas.modeHasData ? "Overlay estimates: accepted snapshot ready" : "Overlay estimates: waiting for accepted snapshot")
                             : "Overlay estimates unavailable"
                         Accessible.name: "Overlay estimate readiness, " + (window.overlayCaptureEvidenceStale ? "evidence stale until fresh capture" : window.overlayDisplayRecoveryPending ? "recovery pending" : "ready")
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && visualizationCanvas.modeHasData
                             ? text + ". The overlay is showing data from the current accepted visualization snapshot." + (window.overlayCaptureEvidenceStale ? " The accepted snapshot is stale until fresh capture arrives." : "") + (window.overlayDisplayRecoveryPending ? " The accepted snapshot remains retained while recovery is pending." : "")
                             : visible ? text + ". The overlay will update after monitoring accepts a replacement snapshot." + (window.overlayDisplayRecoveryPending ? " The last accepted snapshot remains retained while recovery is pending." : "") : text
@@ -5576,9 +6030,11 @@ ApplicationWindow {
                         function onOpacityChanged() { if (window.overlayBridge && (!window.overlayOpacityEditInFlight || Math.abs(Number(window.overlayBridge.opacity) - window.overlayPendingOpacity) < 0.001) ) overlayOpacityControl.value = window.overlayBridge.opacity }
                     }
                 }
-                RowLayout {
+                ColumnLayout {
                     visible: window.overlayBridge !== null
                     objectName: "overlayDisplayControls"
+                    Layout.fillWidth: true
+                    spacing: 8
                     Accessible.name: "Overlay display and size controls"
                     Accessible.role: Accessible.Grouping
                     Accessible.description: "Choose the overlay destination display and window size." + (window.overlayHiddenByUser ? " The overlay is hidden by user request." : "") + (window.overlayCaptureEvidenceStale ? " Live overlay evidence is stale until fresh capture arrives." : window.overlayDisplayRecoveryPending ? " Recovery is pending and live overlay evidence is stale until a display is confirmed." : "")
@@ -5633,7 +6089,7 @@ ApplicationWindow {
                         visible: window.overlayBridge !== null
                         text: visible ? (window.overlayHiddenByUser ? "Overlay visibility: hidden by user" : "Overlay visibility: available") : "Overlay visibility unavailable"
                         Accessible.name: "Overlay visibility status"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && window.overlayHiddenByUser
                             ? text + ". Use Restore overlay to return the persisted overlay without losing monitoring or invalidating live evidence."
                             : visible ? text + ". Hide overlay preserves monitoring and live evidence, then restores the control window." + (window.overlayCaptureEvidenceStale ? " Live evidence is stale until fresh capture arrives." : "") : text
@@ -5648,7 +6104,7 @@ ApplicationWindow {
                             ? (window.overlayDisplayRecoveryPending ? "Overlay recovery: waiting for a compatible display · live evidence stale" : (window.overlayHiddenByUser ? "Overlay recovery: restore is available" : "Overlay recovery: ready"))
                             : "Overlay recovery unavailable"
                         Accessible.name: "Overlay recovery action status" + (window.overlayCaptureEvidenceStale ? ", evidence stale until fresh capture" : "")
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: visible && window.overlayDisplayRecoveryPending
                             ? text + ". Keep the control window available; live overlay evidence is stale until you choose or reconnect a display before restoring."
                             : visible && window.overlayHiddenByUser ? text + ". Restore overlay uses the persisted display, size, and opacity." : text
@@ -5661,7 +6117,7 @@ ApplicationWindow {
                         visible: window.overlayBridge && window.overlayBridge.screenNames.length === 0
                         text: "No displays are available for the overlay."
                         Accessible.name: "Overlay display empty state"
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: text + " Live overlay evidence is stale while no display is available; monitoring continues in the control window. Connect a display before choosing an overlay destination."
                         ToolTip.text: "Connect a display before choosing an overlay destination"
                     }
@@ -5670,7 +6126,7 @@ ApplicationWindow {
                         visible: window.overlayDisplaySelectionRequired && window.overlayPreferredDisplayName !== ""
                         text: "Saved display unavailable: " + window.overlayPreferredDisplayName + ". Connect it or choose another display."
                         Accessible.name: "Overlay saved display recovery, live evidence stale until fresh capture: " + text
-                        Accessible.role: Accessible.Status
+                        Accessible.role: Accessible.StaticText
                         Accessible.description: "The native overlay bridge saved a display that is not currently enumerated. Live overlay evidence is stale while the saved display is missing; monitoring continues in the control window."
                         ToolTip.text: "Reconnect the saved display or choose another available display"
                         wrapMode: Text.WordWrap
@@ -5684,7 +6140,7 @@ ApplicationWindow {
                         model: ["Compact", "Medium", "Large"]; currentIndex: window.overlayPreferredSizeIndex
                         enabled: window.overlayBridge && window.overlayBridge.available && window.overlayBridge.screenNames.length > 0
                         onActivated: if (window.overlayBridge) {
-                            const sizes = [[250, 110], [310, 130], [430, 180]]
+                            const sizes = [[280, 180], [368, 206], [440, 232]]
                             const requestedIndex = currentIndex
                             const resized = window.overlayBridge.resizeOverlay(
                                 sizes[requestedIndex][0], sizes[requestedIndex][1])
@@ -5718,7 +6174,7 @@ ApplicationWindow {
                         ? "Control window remains available as the fallback while the overlay restores. Review persisted settings, then use Restore overlay."
                         : "Control window remains available as the tray/taskbar fallback until the overlay display recovers. Use Retry overlay after reconnecting a display."
                     Accessible.name: "Overlay fallback state"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     ToolTip.text: "Tray/taskbar fallback keeps controls available while the overlay is unavailable"
                     wrapMode: Text.WordWrap
@@ -5745,7 +6201,7 @@ ApplicationWindow {
                         ? "Recovery steps: 1. Review settings  →  2. Restore overlay"
                         : "Recovery steps: 1. Reconnect a display  →  2. Retry overlay"
                     Accessible.name: "Overlay recovery steps"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: text
                     ToolTip.text: text
                     wrapMode: Text.WordWrap
@@ -5757,7 +6213,7 @@ ApplicationWindow {
                         ? "Overlay position/size: " + window.overlayBridge.geometry.x + "," + window.overlayBridge.geometry.y + " · " + window.overlayBridge.geometry.width + "×" + window.overlayBridge.geometry.height
                         : "Overlay geometry unavailable; control-window fallback remains active."
                     Accessible.name: "Overlay geometry status: " + text + (window.overlayCaptureEvidenceStale ? " (live evidence stale until fresh capture)" : window.overlayDisplayRecoveryPending ? " (recovery pending)" : "")
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: window.overlayBridge && window.overlayBridge.geometry && window.overlayBridge.geometry.width > 0
                         ? "Persisted overlay position and size: " + text + (window.overlayDisplayRecoveryPending ? ". Recovery is pending; settings are retained." : "") + (window.overlayHiddenByUser ? " The overlay is hidden by user request." : ".")
                         : "Persisted overlay position and size unavailable; control-window fallback remains active and settings are retained."
@@ -5773,13 +6229,14 @@ ApplicationWindow {
                         ? "Persisted restore: " + window.overlayBridge.displayName + " · " + ["Compact", "Medium", "Large"][window.overlayPreferredSizeIndex] + " · " + (window.overlayBridge.geometry ? window.overlayBridge.geometry.x + "," + window.overlayBridge.geometry.y + " · " + window.overlayBridge.geometry.width + "×" + window.overlayBridge.geometry.height : "geometry unavailable") + " · " + Math.round(window.overlayBridge.opacity * 100) + "% opacity" + (window.overlayDisplayRecoveryPending ? " · recovery pending" : "")
                         : "Persisted restore state unavailable; control-window fallback remains active."
                     Accessible.name: "Overlay persisted restore state: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Restored overlay display, size, and opacity, including whether recovery is pending, or the fallback state when native restore data is unavailable."
                     ToolTip.text: "Persisted display, size, opacity, and recovery state from the native overlay bridge"
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
                 Label {
+                    id: overlaySettingsSummary
                     objectName: "overlaySettingsSummary"
                         activeFocusOnTab: true
                     text: "Overlay settings: "
@@ -5791,7 +6248,7 @@ ApplicationWindow {
                         + " · settings revision " + window.overlaySettingsRevision
                         + (window.overlayDisplayRecoveryPending ? " · recovery pending · settings retained" : (window.overlayLaunchFallbackActive ? " · settings retained" : ""))
                     Accessible.name: "Overlay settings summary, " + (window.overlayCaptureEvidenceStale ? "live evidence stale until fresh capture" : window.overlayDisplayRecoveryPending ? "recovery pending" : "ready")
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Current overlay display, size, opacity, and settings revision. "
                         + (window.overlayCaptureEvidenceStale
                             ? "Live overlay evidence is stale until fresh capture arrives; persisted settings remain available."
@@ -5811,6 +6268,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                     Button {
+                        id: overlaySettingsSummaryReviewAction
                         objectName: "overlaySettingsSummaryReviewAction"
                         visible: window.overlayBridge !== null
                         text: window.overlayLaunchFallbackActive ? "Review recovery" : "Review overlay summary"
@@ -5836,7 +6294,7 @@ ApplicationWindow {
                         && (storageRecovery.analysisStatus === "Analysis failed" || storageRecovery.analysisStatus === "Analysis cancelled")
                     text: visible ? "Persisted analysis admission result (not current visualization): " + storageRecovery.analysisAdmissionResult : ""
                     Accessible.name: "Overlay persisted recovery diagnostic (historical, live evidence stale until fresh capture): " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Persisted bridge feedback is historical and must not be treated as the current visualization result. Live evidence is stale until fresh capture arrives."
                     ToolTip.text: "Historical persisted analysis admission feedback"
                     wrapMode: Text.WordWrap
@@ -5847,7 +6305,7 @@ ApplicationWindow {
                     visible: window.overlayRecoveryPausedByUser
                     text: "Recovery paused · monitoring continues"
                     Accessible.name: "Overlay recovery paused"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Native overlay recovery is paused by user choice; start another retry when ready."
                     ToolTip.text: Accessible.description
                     Layout.fillWidth: true
@@ -5859,7 +6317,7 @@ ApplicationWindow {
                         ? "Paused recovery target: " + window.overlayBridge.displayName
                         : "Paused recovery target unavailable; persisted display settings remain retained."
                     Accessible.name: "Paused overlay recovery target"
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "The selected display and retained geometry remain unchanged while overlay recovery is paused."
                     ToolTip.text: Accessible.description
                     Layout.fillWidth: true
@@ -5868,17 +6326,25 @@ ApplicationWindow {
                 Label { objectName: "overlayPausedRecoveryPageShortcutHint"; visible: window.overlayRecoveryPausedByUser; text: "Paused recovery page: Ctrl+Alt+Shift+Pause"; Accessible.name: "Paused recovery page keyboard shortcut"; Accessible.role: Accessible.StaticText; Accessible.description: "Ctrl+Alt+Shift+Pause returns to the paused overlay recovery controls."; ToolTip.text: Accessible.description; Layout.fillWidth: true }
                 Button { id: resumeOverlayRecoveryButton; objectName: "resumeOverlayRecoveryAction"; visible: window.overlayRecoveryPausedByUser; text: "Resume recovery"; activeFocusOnTab: true; enabled: window.overlayBridge && window.overlayBridge.screenNames.length > 0; Accessible.name: "Resume overlay recovery"; Accessible.role: Accessible.Button; Accessible.description: "Resume native overlay recovery with a new bounded attempt while keeping monitoring available; live evidence is stale until fresh capture arrives"; ToolTip.text: "Resume native overlay recovery; live evidence is stale until fresh capture"; onClicked: window.handleOverlayResumeRecoveryAction() }
                 QtObject { id: resumeOverlayRecovery; objectName: "resumeOverlayRecovery"; property bool focusRequested: false; readonly property bool visible: resumeOverlayRecoveryButton.visible; readonly property bool activeFocus: focusRequested || resumeOverlayRecoveryButton.activeFocus; readonly property bool enabled: resumeOverlayRecoveryButton.enabled; readonly property string text: resumeOverlayRecoveryButton.text; function forceActiveFocus() { resumeOverlayRecoveryButton.forceActiveFocus(); focusRequested = true } function clicked() { return window.handleOverlayResumeRecoveryAction() } }
-                Label { objectName: "overlayRecoveryAttemptStatus"; visible: window.overlayRecoveryAttemptCount > 0; text: "Recovery attempts: " + window.overlayRecoveryAttemptCount + "/" + window.overlayRecoveryAttemptLimit; Accessible.name: "Overlay recovery attempt progress"; Accessible.role: Accessible.Status; Accessible.description: "Bounded native overlay recovery attempt progress"; ToolTip.text: Accessible.description; Layout.fillWidth: true }
+                Label { objectName: "overlayRecoveryAttemptStatus"; visible: window.overlayRecoveryAttemptCount > 0; text: "Recovery attempts: " + window.overlayRecoveryAttemptCount + "/" + window.overlayRecoveryAttemptLimit; Accessible.name: "Overlay recovery attempt progress"; Accessible.role: Accessible.StaticText; Accessible.description: "Bounded native overlay recovery attempt progress"; ToolTip.text: Accessible.description; Layout.fillWidth: true }
                 Button { id: stopOverlayRecovery; visible: window.overlayRecoveryAttemptCount > 0 && window.overlayRecoveryAttemptCount < window.overlayRecoveryAttemptLimit; text: "Stop recovery"; objectName: "stopOverlayRecovery"; activeFocusOnTab: true; enabled: true; Accessible.name: "Stop overlay recovery"; Accessible.role: Accessible.Button; Accessible.description: "Pause native overlay recovery attempts while keeping monitoring available; live overlay evidence remains stale until recovery succeeds"; ToolTip.text: "Stop retrying and keep monitoring; overlay evidence remains stale"; onClicked: window.handleOverlayStopRecoveryAction() }
                 Button { id: clearOverlaySafeMode; visible: window.overlayRecoveryAttemptCount >= window.overlayRecoveryAttemptLimit; text: "Clear safe mode"; objectName: "clearOverlaySafeMode"; activeFocusOnTab: true; enabled: true; Accessible.name: "Clear overlay safe mode"; Accessible.role: Accessible.Button; Accessible.description: "Clear the native overlay retry limit and make Retry overlay available again"; ToolTip.text: "Clear safe mode and allow another overlay retry"; onClicked: window.handleOverlayClearSafeModeAction() }
-                Item { Layout.fillHeight: true }
+                Item { Layout.preferredHeight: 24 }
+                }
             }
         }
         Item {
             objectName: "settingsPage"
-            ColumnLayout {
-                anchors.fill: parent; anchors.margins: 24; spacing: 14
-                Label { text: "Settings"; font.pixelSize: 28; font.bold: true; color: window.themeForegrounds[window.selectedThemeIndex]; Accessible.name: "Settings"; Accessible.role: Accessible.Heading; ToolTip.text: "Audio capture, appearance, and overlay settings" }
+            ScrollView {
+                anchors.fill: parent
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    width: parent.width - 48
+                    x: 24
+                    y: 20
+                    spacing: 14
+                Label { text: "Settings"; font.pixelSize: 26; font.bold: true; color: window.activeFg; Accessible.name: "Settings"; Accessible.role: Accessible.Heading; ToolTip.text: "Audio capture, appearance, and overlay settings" }
                 GroupBox {
                     title: "Library directories"
                     objectName: "libraryDirectoriesSettings"
@@ -5894,7 +6360,7 @@ ApplicationWindow {
                                 ? libraryPreferences.folders.length + " configured Library director" + (libraryPreferences.folders.length === 1 ? "y" : "ies")
                                 : "No Library directories configured"
                             Accessible.name: "Library directories summary"
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text
                             Layout.fillWidth: true
                         }
@@ -5907,7 +6373,7 @@ ApplicationWindow {
                                 readonly property string sourceId: modelData.sourceId
                                 readonly property string directoryPath: modelData.path
                                 Label { text: directoryPath; elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Library directory " + text; Accessible.role: Accessible.StaticText }
-                                Label { objectName: "libraryDirectoryStatus"; text: modelData.scanState === "error" ? "Error: " + modelData.lastError : modelData.scanState === "scanning" ? "Scanning…" : modelData.scanState === "ready" ? "Ready" : "Not scanned"; Accessible.name: "Directory status: " + text; Accessible.role: Accessible.Status }
+                                Label { objectName: "libraryDirectoryStatus"; text: modelData.scanState === "error" ? "Error: " + modelData.lastError : modelData.scanState === "scanning" ? "Scanning…" : modelData.scanState === "ready" ? "Ready" : "Not scanned"; Accessible.name: "Directory status: " + text; Accessible.role: Accessible.StaticText }
                                 Button { objectName: "moveLibraryDirectoryUp"; text: "Up"; enabled: index > 0; Accessible.name: "Move directory up"; onClicked: libraryPreferences.moveFolder(sourceId, -1) }
                                 Button { objectName: "moveLibraryDirectoryDown"; text: "Down"; enabled: index < libraryPreferences.roots.length - 1; Accessible.name: "Move directory down"; onClicked: libraryPreferences.moveFolder(sourceId, 1) }
                                 Button { objectName: "rescanLibraryDirectory"; text: "Rescan"; Accessible.name: "Rescan Library directory"; Accessible.description: "Refresh this directory's catalog and report access errors."; onClicked: { if (window.browseFolder.toString() === directoryPath) window.refreshCatalog(); libraryPreferences.setFolderScanState(sourceId, "scanning", ""); rescanDirectoryTimer.restart() } }
@@ -5952,7 +6418,7 @@ ApplicationWindow {
                             Accessible.description: "Choose microphone, room audio, or system output. Changing source starts a new capture epoch and discontinuity, marking prior evidence stale."
                             onActivated: { window.overlayCaptureEvidenceStale = true; window.announceVisualizationRecovery("Capture source changed to " + currentText + "; prior waveform evidence is stale until fresh capture arrives."); if (window.captureMonitorBridge && window.captureMonitorBridge.start) window.captureMonitorBridge.start() }
                         }
-                        Label { objectName: "captureSourceAttribution"; text: "Source: " + captureSourceMode.currentText + " · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "Unavailable") + (window.overlayCaptureEvidenceStale ? " · stale until fresh capture" : ""); Accessible.name: "Capture source attribution: " + text; Accessible.role: Accessible.Status; Layout.fillWidth: true }
+                        Label { objectName: "captureSourceAttribution"; text: "Source: " + captureSourceMode.currentText + " · " + (window.captureMonitorBridge ? window.captureMonitorBridge.status : "Unavailable") + (window.overlayCaptureEvidenceStale ? " · stale until fresh capture" : ""); Accessible.name: "Capture source attribution: " + text; Accessible.role: Accessible.StaticText; Layout.fillWidth: true }
                         Label { text: "Output device"; font.bold: true; Accessible.name: "Output device settings, " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready"); Accessible.role: Accessible.Heading; ToolTip.text: "Choose the system output device used for monitoring; " + (window.overlayDisplayRecoveryPending ? "overlay recovery pending" : "overlay ready") }
                             RowLayout {
                                 ComboBox {
@@ -5975,7 +6441,7 @@ ApplicationWindow {
                                 visible: window.endpointSelectionBridge && window.endpointSelectionBridge.endpoints.length === 0
                                 text: "No output endpoints detected. Refresh after connecting an output device."
                                 Accessible.name: "Output endpoint empty state"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: text
                                 ToolTip.text: "No output endpoint is available; refresh after connecting a device"
                                 wrapMode: Text.WordWrap
@@ -5986,7 +6452,7 @@ ApplicationWindow {
                                 visible: window.endpointSelectionBridge === null
                                 text: "Output endpoint discovery is unavailable in this build."
                                 Accessible.name: "Output endpoint discovery availability"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: text
                                 ToolTip.text: "Output endpoint discovery is unavailable in this build"
                                 wrapMode: Text.WordWrap
@@ -5997,7 +6463,7 @@ ApplicationWindow {
                                 visible: window.endpointSelectionBridge && window.endpointSelectionBridge.status.indexOf("Error") >= 0
                                 text: "Output endpoint recovery is available: connect an output device and refresh the endpoint list."
                                 Accessible.name: "Output endpoint recovery guidance"
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: text
                                 ToolTip.text: "Connect an output device and refresh endpoint discovery"
                                 wrapMode: Text.WordWrap
@@ -6010,7 +6476,7 @@ ApplicationWindow {
                                     : ""
                                 visible: text !== ""
                                 Accessible.name: "Endpoint recovery announcement: " + text
-                                Accessible.role: Accessible.Status
+                                Accessible.role: Accessible.StaticText
                                 Accessible.description: "Live output-device permission and retry status."
                                 ToolTip.text: "Output endpoint retry and permission status"
                                 wrapMode: Text.WordWrap
@@ -6030,13 +6496,14 @@ ApplicationWindow {
                             Layout.fillWidth: true
                         }
                         Label {
+                            id: permissionGuidance
                             objectName: "permissionGuidance"
                             text: Qt.platform.os === "osx"
                                   ? "On macOS 14.2 or later, allow Beatglass in System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch Beatglass before monitoring."
                                   : "System audio capture permission is not available yet; monitoring will remain stopped until a device is detected."
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                             Accessible.name: "Audio capture permission guidance"
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text
                             ToolTip.text: "Audio capture permission and recovery guidance"
                         }
@@ -6058,28 +6525,117 @@ ApplicationWindow {
                     ToolTip.text: "Configure theme and motion preferences; current: " + window.selectedTheme + ", " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced motion" : "full motion")
                     Layout.fillWidth: true
                     ColumnLayout {
-                        anchors.fill: parent; spacing: 8
+                        anchors.fill: parent; spacing: 10
                         Label {
                             objectName: "appearanceState"
                             text: "Theme: " + window.selectedTheme + " · Motion: " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced" : "full")
                             Accessible.name: "Current appearance settings: " + text
-                            Accessible.role: Accessible.Status
+                            Accessible.role: Accessible.StaticText
                             Accessible.description: text
                             ToolTip.text: "Current theme: " + window.selectedTheme + "; motion: " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced" : "full")
                             Layout.fillWidth: true
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label {
+                                text: "Visualization colors"
+                                objectName: "visualizationColorsLabel"
+                                color: window.activeFg
+                                font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: "Visualization colors"
+                                Accessible.description: "Choose the low, mid, and high frequency colors used by waveform and FFT views."
+                            }
+                            Row {
+                                id: visualizationColorControls
+                                objectName: "visualizationColorControls"
+                                spacing: 6
+                                Button {
+                                    id: lowColorButton; objectName: "lowVisualizationColor"; text: "Low"; activeFocusOnTab: true
+                                    implicitHeight: 28; leftPadding: 12; rightPadding: 12
+                                    Accessible.name: "Low frequency visualization color"; ToolTip.text: "Choose the low-frequency color"
+                                    contentItem: Text { text: lowColorButton.text; color: "#0b1118"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { color: window.visualizationLowColor; radius: 5; border.color: window.activeBorder; border.width: 1 }
+                                    onClicked: lowColorDialog.open()
+                                }
+                                Button {
+                                    id: midColorButton; objectName: "midVisualizationColor"; text: "Mid"; activeFocusOnTab: true
+                                    implicitHeight: 28; leftPadding: 12; rightPadding: 12
+                                    Accessible.name: "Mid frequency visualization color"; ToolTip.text: "Choose the mid-frequency color"
+                                    contentItem: Text { text: midColorButton.text; color: "#0b1118"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { color: window.visualizationMidColor; radius: 5; border.color: window.activeBorder; border.width: 1 }
+                                    onClicked: midColorDialog.open()
+                                }
+                                Button {
+                                    id: highColorButton; objectName: "highVisualizationColor"; text: "High"; activeFocusOnTab: true
+                                    implicitHeight: 28; leftPadding: 12; rightPadding: 12
+                                    Accessible.name: "High frequency visualization color"; ToolTip.text: "Choose the high-frequency color"
+                                    contentItem: Text { text: highColorButton.text; color: "#0b1118"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { color: window.visualizationHighColor; radius: 5; border.color: window.activeBorder; border.width: 1 }
+                                    onClicked: highColorDialog.open()
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Switch {
+                                id: reduceMotion
+                                objectName: "reduceMotion"
+                                text: "Reduce motion"
+                                checked: window.themePreferencesBridge ? window.themePreferencesBridge.reduceMotion : false
+                                activeFocusOnTab: true
+                                Accessible.name: "Reduce motion"
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.description: "Reduce animation and transition effects in the desktop presentation; currently " + (checked ? "enabled" : "disabled")
+                                ToolTip.text: checked ? "Reduced motion is enabled; disable to restore transitions" : "Enable reduced motion to minimize animation and transitions"
+                                onClicked: window.setReduceMotionPreference(checked)
+                            }
+                            Item { Layout.fillWidth: true }
+                            Button {
+                                id: resetAppearance
+                                objectName: "resetAppearance"
+                                text: "Reset appearance"
+                                visible: !window.compactHeader
+                                activeFocusOnTab: true
+                                Accessible.name: "Reset appearance settings"
+                                Accessible.role: Accessible.Button
+                                Accessible.description: "Restore the default theme and turn off reduced motion. Current settings: " + window.selectedTheme + ", " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced motion" : "full motion") + "."
+                                ToolTip.text: "Reset " + window.selectedTheme + " and " + (window.themePreferencesBridge && window.themePreferencesBridge.reduceMotion ? "reduced" : "full") + " motion to defaults"
+                                onClicked: {
+                                    window.resetAppearancePreferences()
+                                    themeSelector.currentIndex = window.selectedThemeIndex
+                                    resetAppearance.forceActiveFocus()
+                                }
+                            }
+                        }
+                        Label {
+                            objectName: "themePreferenceAnnouncement"
+                            text: window.themePreferenceAnnouncement
+                            visible: text !== ""
+                            color: window.activeMuted
+                            font.pixelSize: 12
+                            Accessible.name: "Theme preference announcement: " + text
+                            Accessible.role: Accessible.StaticText
+                            Accessible.description: "Live appearance and reduced-motion preference state."
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                         }
                     }
                 }
                 Label {
                     objectName: "settingsStatus"
+                    color: window.activeMuted
                     text: "Settings are saved for this desktop profile. User audio files are never modified."
                     Accessible.name: "Settings status: " + text
-                    Accessible.role: Accessible.Status
+                    Accessible.role: Accessible.StaticText
                     Accessible.description: "Settings persistence status and user-audio safety guarantee."
                     ToolTip.text: "Settings persistence and source-file safety"
                     wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
-                Item { Layout.fillHeight: true }
+                Item { Layout.preferredHeight: 24 }
+                }
             }
         }
     }
@@ -6111,8 +6667,8 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: 12
             Label { text: "Choose a folder to index. Your files stay where they are."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            Label { objectName: "addFolderPath"; text: window.pendingAddFolder.toLocalFile(); elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Selected folder: " + text }
-            Label { objectName: "addFolderStatus"; text: window.addFolderState === "scanning" ? "Scanning supported audio… " + window.addFolderScanProgress + "%" : window.addFolderState === "duplicate" ? "This folder is already in your Library." : window.addFolderState === "error" ? "The folder could not be scanned. Check access and retry." : window.addFolderState === "success" ? "Folder added successfully." : "Ready to scan"; wrapMode: Text.WordWrap; Layout.fillWidth: true; Accessible.role: Accessible.Status; Accessible.name: "Add folder status: " + text }
+            Label { objectName: "addFolderPath"; text: window.urlToLocalPath(window.pendingAddFolder); elide: Text.ElideMiddle; Layout.fillWidth: true; Accessible.name: "Selected folder: " + text }
+            Label { objectName: "addFolderStatus"; text: window.addFolderState === "scanning" ? "Scanning supported audio… " + window.addFolderScanProgress + "%" : window.addFolderState === "duplicate" ? "This folder is already in your Library." : window.addFolderState === "error" ? "The folder could not be scanned. Check access and retry." : window.addFolderState === "success" ? "Folder added successfully." : "Ready to scan"; wrapMode: Text.WordWrap; Layout.fillWidth: true; Accessible.role: Accessible.StaticText; Accessible.name: "Add folder status: " + text }
             ProgressBar { objectName: "addFolderProgress"; from: 0; to: 100; value: window.addFolderScanProgress; visible: window.addFolderState === "scanning"; Layout.fillWidth: true }
             Label { text: "Beatglass indexes supported audio and builds local waveform/FFT metadata. It never moves, tags, or overwrites your files."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             RowLayout { Layout.fillWidth: true
@@ -6149,7 +6705,7 @@ ApplicationWindow {
         width: Math.min(window.width - 48, 620)
         contentItem: ColumnLayout {
             spacing: 12
-            Label { objectName: "capturePermissionStatus"; text: window.endpointSelectionBridge && window.endpointSelectionBridge.status.indexOf("Error") >= 0 ? "Capture access or endpoint discovery needs attention." : "Capture access is required for live monitoring."; wrapMode: Text.WordWrap; Layout.fillWidth: true; Accessible.role: Accessible.Status }
+            Label { objectName: "capturePermissionStatus"; text: window.endpointSelectionBridge && window.endpointSelectionBridge.status.indexOf("Error") >= 0 ? "Capture access or endpoint discovery needs attention." : "Capture access is required for live monitoring."; wrapMode: Text.WordWrap; Layout.fillWidth: true; Accessible.role: Accessible.StaticText }
             Label { text: permissionGuidance.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             RowLayout { Layout.fillWidth: true
                 Button { id: capturePermissionRetry; objectName: "capturePermissionRetry"; text: "Retry capture"; onClicked: { if (window.endpointSelectionBridge) window.endpointSelectionBridge.refresh(); if (window.captureMonitorBridge && window.captureMonitorBridge.start) window.captureMonitorBridge.start(); capturePermissionDialog.close(); openOutputPicker.forceActiveFocus() } }
@@ -6165,7 +6721,7 @@ ApplicationWindow {
         currentFolder: window.browseFolder
         onAccepted: {
             window.browseFolder = selectedFolder
-            if (typeof libraryPreferences !== "undefined") libraryPreferences.addFolder(selectedFolder.toLocalFile())
+            if (typeof libraryPreferences !== "undefined") libraryPreferences.addFolder(window.urlToLocalPath(selectedFolder))
             window.catalogDiagnostic = ""
             search.text = ""
             window.recursiveCatalogActive = false

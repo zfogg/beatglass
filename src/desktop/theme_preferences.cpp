@@ -8,7 +8,10 @@ ThemePreferences::ThemePreferences(QObject* parent, std::unique_ptr<QSettings> s
     settings_ = std::make_unique<QSettings>(QSettings::NativeFormat, QSettings::UserScope,
                                             QStringLiteral("Beatglass"), QStringLiteral("Beatglass"));
   }
-  setThemeIndex(settings_->value(QStringLiteral("desktop/themeIndex"), 0).toInt());
+  const QVariant stored_theme = settings_->value(QStringLiteral("desktop/themeIndex"));
+  bool theme_ok = false;
+  const int parsed_theme = stored_theme.isValid() ? stored_theme.toInt(&theme_ok) : kDefaultThemeIndex;
+  setThemeIndex(theme_ok ? parsed_theme : kDefaultThemeIndex);
   setReduceMotion(settings_->value(QStringLiteral("desktop/reduceMotion"), false).toBool());
   setLowColor(settings_->value(QStringLiteral("visualization/lowColor"), low_color_).toString());
   setMidColor(settings_->value(QStringLiteral("visualization/midColor"), mid_color_).toString());
@@ -62,7 +65,7 @@ void ThemePreferences::setHighColor(const QString& value) {
 }
 
 void ThemePreferences::reset() {
-  setThemeIndex(0);
+  setThemeIndex(kDefaultThemeIndex);
   setReduceMotion(false);
   setLowColor(QStringLiteral("#38bdf8"));
   setMidColor(QStringLiteral("#a78bfa"));
@@ -70,7 +73,7 @@ void ThemePreferences::reset() {
   // Re-write defaults even when the in-memory value was already default; this
   // repairs a settings store containing an invalid or stale representation.
   if (settings_) {
-    settings_->setValue(QStringLiteral("desktop/themeIndex"), 0);
+    settings_->setValue(QStringLiteral("desktop/themeIndex"), kDefaultThemeIndex);
     settings_->setValue(QStringLiteral("desktop/reduceMotion"), false);
     settings_->setValue(QStringLiteral("visualization/lowColor"), low_color_);
     settings_->setValue(QStringLiteral("visualization/midColor"), mid_color_);

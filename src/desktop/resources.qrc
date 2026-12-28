@@ -1,1 +1,10 @@
-<RCC><qresource prefix="/"><file alias="Main.qml">qml/Main.qml</file><file alias="qml/V2Tokens.qml">qml/V2Tokens.qml</file><file alias="qml/qmldir">qml/qmldir</file></qresource></RCC>
+<RCC>
+  <qresource prefix="/">
+    <file alias="Main.qml">qml/Main.qml</file>
+    <file alias="V2Tokens.qml">qml/V2Tokens.qml</file>
+    <file alias="qmldir">qml/qmldir</file>
+    <file alias="qml/V2Tokens.qml">qml/V2Tokens.qml</file>
+    <file alias="qml/qmldir">qml/qmldir</file>
+    <file alias="icons/beatglass.svg">icons/beatglass.svg</file>
+  </qresource>
+</RCC>

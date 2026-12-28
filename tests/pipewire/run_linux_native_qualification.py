@@ -146,7 +146,7 @@ summary = {"runner_summary_schema": "beatglass-native-runner-summary-v1", "platf
            "native_execution_attempted": True,
            "pipewire_version": pipewire_version, "commands": results,
            "failed_command": next((item["command"] for item in results if item["returncode"]), None),
-           "native_test_discovery": discovery_result,
+           "native_test_discovery": ({**discovery_result, "tests": discovery_tests or []} if isinstance(discovery_result, dict) else discovery_result),
            "native_discovery_json": str(discovery_artifact),
            "native_discovery_sha256": discovery_sha256,
            "native_test_count": discovery_count,

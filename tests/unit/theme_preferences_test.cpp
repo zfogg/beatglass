@@ -13,7 +13,7 @@ private slots:
     {
       auto settings = std::make_unique<QSettings>(path, QSettings::IniFormat);
       ThemePreferences prefs(nullptr, std::move(settings));
-      QCOMPARE(prefs.themeIndex(), 0);
+      QCOMPARE(prefs.themeIndex(), ThemePreferences::kDefaultThemeIndex);
       prefs.setThemeIndex(99);
       QCOMPARE(prefs.themeIndex(), 5);
       prefs.setReduceMotion(true);
@@ -27,12 +27,12 @@ private slots:
       QCOMPARE(prefs.themeIndex(), 0);
       QVERIFY(prefs.reduceMotion());
       prefs.reset();
-      QCOMPARE(prefs.themeIndex(), 0);
+      QCOMPARE(prefs.themeIndex(), ThemePreferences::kDefaultThemeIndex);
       QVERIFY(!prefs.reduceMotion());
     }
     auto settings = std::make_unique<QSettings>(path, QSettings::IniFormat);
     ThemePreferences prefs(nullptr, std::move(settings));
-    QCOMPARE(prefs.themeIndex(), 0);
+    QCOMPARE(prefs.themeIndex(), ThemePreferences::kDefaultThemeIndex);
     QVERIFY(!prefs.reduceMotion());
   }
 
@@ -50,7 +50,7 @@ private slots:
     ThemePreferences prefs(nullptr, std::move(settings));
     prefs.reset();
     QSettings repaired(path, QSettings::IniFormat);
-    QCOMPARE(repaired.value(QStringLiteral("desktop/themeIndex")).toInt(), 0);
+    QCOMPARE(repaired.value(QStringLiteral("desktop/themeIndex")).toInt(), ThemePreferences::kDefaultThemeIndex);
     QVERIFY(!repaired.value(QStringLiteral("desktop/reduceMotion")).toBool());
   }
 
