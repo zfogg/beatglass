@@ -2,12 +2,19 @@
 #include "beatglass/library/analysis_runner.hpp"
 #include <QObject>
 #include <QPointer>
-#include <QTimer>
 #include <QStringList>
+#include <QTimer>
+#include <QVariantMap>
+#include <memory>
 #include <vector>
 
-/** GUI-thread bridge for one source-attributed analysis job.
- * The operation is retained for explicit retry; cancellation is cooperative.
+class AnalysisPresentation;
+class VisualizationPresentationBridge;
+
+/** GUI-thread bridge for source-attributed analysis jobs with fast SQLite track-result caching.
+ * Operations are retained for explicit retry; cancellation is cooperative.
+ * Completed TrackAnalysisResult JSON payloads are persisted to the local SQLite cache
+ * and published directly into AnalysisPresentation and VisualizationPresentationBridge.
  */
 class AnalysisJobBridge final : public QObject {
   Q_OBJECT
@@ -38,8 +45,18 @@ class AnalysisJobBridge final : public QObject {
   Q_PROPERTY(qulonglong batchTotalFrames READ batchTotalFrames NOTIFY batchChanged)
   Q_PROPERTY(bool batchProgressKnown READ batchProgressKnown NOTIFY batchChanged)
   Q_PROPERTY(double batchProgressFraction READ batchProgressFraction NOTIFY batchChanged)
+  Q_PROPERTY(int cachedTrackCount READ cachedTrackCount NOTIFY cacheChanged)
 public:
   explicit AnalysisJobBridge(beatglass::library_detail::JobExecutor&, QObject* parent = nullptr);
+  ~AnalysisJobBridge() override;
+
+  /** Attach optional GUI presentation targets updated when analysis completes or loads from cache. */
+  void setPresentationTargets(AnalysisPresentation* analysis,
+                              VisualizationPresentationBridge* visualization) noexcept;
+
+  /** Configure and open the local SQLite track-analysis cache file for fast reopen. */
+  bool setCacheDatabasePath(const QString& path);
+
   std::shared_ptr<beatglass::library::RetryableAnalysis> submit(beatglass::library::AnalysisOperation);
   qulonglong frames() const noexcept { return frames_; }
   qulonglong totalFrames() const noexcept { return total_frames_; }
@@ -59,30 +76,40 @@ public:
   QString analysisMode() const { return analysisMode_; }
   bool canCancel() const noexcept;
   bool canRetry() const noexcept;
+  int cachedTrackCount() const noexcept;
+
   /** Cancel the active job, publish Cancelled immediately, and clear stale result presentation. */
   Q_INVOKABLE void cancel();
   Q_INVOKABLE void retry();
   /** Discard the terminal single-job recovery state without touching source files. */
   Q_INVOKABLE void discard();
-  /** Submit a path-backed provisional decoder operation on the worker queue. */
+  /** Submit a path-backed decoder/musical-intelligence operation on the worker queue. */
   Q_INVOKABLE bool submitFile(const QString& path, const QString& contentHash,
                               const QString& engineVersion, const QString& configurationId,
                               const QString& mode = QStringLiteral("offline"));
-  /** Fingerprint and queue one selected local file using the desktop defaults. */
+  /** Fingerprint and queue one selected local file, reusing fresh cache when available. */
   Q_INVOKABLE bool submitSelectedFile(const QString& path);
+  /** Force a fresh musical intelligence analysis for path, bypassing any cached entry. */
+  Q_INVOKABLE bool reanalyzeSelectedFile(const QString& path);
+  /** Fast O(1) lookup of cached BPM, key, Camelot, duration, and freshness for one library row. */
+  Q_INVOKABLE QVariantMap cachedTrackSummary(const QString& path) const;
+  /** Hydrate AnalysisPresentation and VisualizationPresentationBridge instantly from cache. */
+  Q_INVOKABLE bool loadCachedTrack(const QString& path);
+  /** Persist a real serialized TrackAnalysisResult JSON payload into the SQLite track cache. */
+  bool cacheTrackPayload(const QString& path, const QString& rawPayload);
+  /** Return deterministic Camelot wheel sort index (1..24, or 999 for unknown) for Library sorting. */
+  Q_INVOKABLE int camelotSortIndex(const QString& keyOrCamelot) const;
   /** Fingerprint and queue a bounded batch of selected local files. */
   Q_INVOKABLE int submitSelectedFiles(const QStringList& paths);
   /** Submit a bounded batch, publish Queued/Failed aggregate state, and retain accepted operations for retry. */
   int submitBatch(std::vector<beatglass::library::AnalysisOperation> operations, int priority = 0);
   /** Cancel active batch jobs, publish Cancelled immediately, and clear stale result/batch presentation. */
   Q_INVOKABLE void cancelBatch();
-  /** Retry terminal batch jobs and immediately publish the refreshed aggregate state.
-   *
-   * Returns true only when at least one retained operation accepted the retry.
-   */
+  /** Retry terminal batch jobs and immediately publish the refreshed aggregate state. */
   Q_INVOKABLE bool retryBatch();
   /** Discard terminal batch recovery state without touching source files. */
   Q_INVOKABLE void discardBatch();
+
   int batchAcceptedCount() const noexcept { return batchAccepted_; }
   int batchRejectedCount() const noexcept { return batchRejected_; }
   int batchCapacity() const noexcept { return batchCapacity_; }
@@ -100,6 +127,7 @@ public:
     if (batch_total_frames_ == 0) return 1.0;
     return static_cast<double>(frames_) / static_cast<double>(batch_total_frames_);
   }
+
 signals:
   void progressChanged();
   void statusChanged();
@@ -108,11 +136,22 @@ signals:
   void failureChanged();
   void provenanceChanged();
   void batchChanged();
+  void cacheChanged();
+  void trackCacheUpdated(const QString& path);
+
 private slots:
   void poll();
+
 private:
+  struct TrackCacheStore;
   void setStatus();
+  void publishPayloadToPresentation(const QString& path, const QString& rawPayload, bool persistToCache);
+
   beatglass::library::AnalysisRunner runner_;
+  std::unique_ptr<TrackCacheStore> cache_store_;
+  QPointer<AnalysisPresentation> analysis_presentation_;
+  QPointer<VisualizationPresentationBridge> visualization_bridge_;
+  std::uint64_t vis_revision_{0};
   std::shared_ptr<beatglass::library::RetryableAnalysis> retryable_;
   std::vector<std::shared_ptr<beatglass::library::RetryableAnalysis>> batch_;
   int batchAccepted_{};
@@ -125,7 +164,7 @@ private:
   int batchCompletedCount_{};
   qulonglong batch_total_frames_{};
   bool batch_progress_known_{};
-  const int batchCapacity_{2};
+  const int batchCapacity_{8};
   QTimer poll_timer_;
   QPointer<AnalysisJobBridge> weak_self_{this};
   qulonglong frames_{};

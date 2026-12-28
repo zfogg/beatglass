@@ -20,12 +20,14 @@
 #include "beatglass/library/detail/job_executor.hpp"
 #endif
 #include <QApplication>
+#include <QDir>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <atomic>
 #include <chrono>
@@ -166,10 +168,6 @@ int main(int argc, char** argv) {
     storageRecovery.setDatabasePath(cli.database_path);
   }
   if (!storageRecovery.databasePath().isEmpty()) storageRecovery.open();
-#ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
-  beatglass::library_detail::JobExecutor analysisExecutor(2);
-  AnalysisJobBridge analysisJob(analysisExecutor);
-#endif
   CaptureMonitorBridge captureMonitor;
   LibraryPreferences libraryPreferences;
   LivePresentation livePresentation;
@@ -177,6 +175,18 @@ int main(int argc, char** argv) {
   ThemePreferences themePreferences;
   LibraryCatalogBridge libraryCatalog;
   PlaybackSessionBridge playbackSession;
+#ifdef BEATGLASS_BUILD_DESKTOP_ANALYSIS
+  beatglass::library_detail::JobExecutor analysisExecutor(2);
+  AnalysisJobBridge analysisJob(analysisExecutor);
+  analysisJob.setPresentationTargets(&analysis, &visualization);
+  const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  const QString cachePath = !cli.database_path.isEmpty()
+      ? cli.database_path + QStringLiteral(".tracks.sqlite")
+      : (cacheDir.isEmpty() ? QString{} : QDir(cacheDir).filePath(QStringLiteral("track-analysis-cache.sqlite")));
+  if (!cachePath.isEmpty()) {
+    analysisJob.setCacheDatabasePath(cachePath);
+  }
+#endif
 
   // Platform-specific audio capture, endpoint discovery, playback, and overlay
   // leaf drivers are selected at link time by CMake under src/desktop/platform/<os>/.
@@ -200,6 +210,14 @@ int main(int argc, char** argv) {
                    &djBridge, &beatglass::desktop::DjBridge::stop);
   QObject::connect(&djBridge, &beatglass::desktop::DjBridge::presentationUpdate,
                    &livePresentation, &LivePresentation::apply);
+  std::uint64_t liveVisRevision = 0;
+  QObject::connect(&djBridge, &beatglass::desktop::DjBridge::visualizationCleared,
+                   &visualization, [&visualization] { visualization.clear(); });
+  QObject::connect(&djBridge, &beatglass::desktop::DjBridge::visualizationUpdate,
+                   &visualization, [&visualization, &liveVisRevision](const beatglass::VisualizationFrame& frame) {
+                     ++liveVisRevision;
+                     visualization.apply(visualization.generation(), liveVisRevision, frame);
+                   });
   QObject::connect(&djBridge, &beatglass::desktop::DjBridge::stateChanged,
                    &captureMonitor, [&captureMonitor, &djBridge] {
                      captureMonitor.syncStatus(djBridge.status());
@@ -208,6 +226,7 @@ int main(int argc, char** argv) {
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("endpointSelection", &endpointSelection);
+  engine.rootContext()->setContextProperty("djBridge", &djBridge);
   engine.rootContext()->setContextProperty("metadata", &metadata);
   engine.rootContext()->setContextProperty("livePresentation", &livePresentation);
   engine.rootContext()->setContextProperty("captureMonitor", &captureMonitor);

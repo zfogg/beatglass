@@ -303,6 +303,49 @@ private slots:
     bridge.stop();
     QTRY_COMPARE_WITH_TIMEOUT(bridge.status(), QStringLiteral("Stopped"), 2000);
   }
+
+  void djBridgeAppliesTempoMultiplierAndResetReacquire() {
+    beatglass::SourceEpochAllocator epochs;
+    FakeCaptureBackend* raw_backend = nullptr;
+    beatglass::platform::EndpointSnapshot snap;
+    snap.endpoints = {
+        {"77", "Main Output", "alsa_output.main", 44100, 2, true},
+    };
+
+    beatglass::desktop::DjBridge bridge(
+        epochs, nullptr,
+        [&]() -> std::unique_ptr<beatglass::platform::CaptureBackend> {
+          auto b = std::make_unique<FakeCaptureBackend>();
+          b->set_snapshot(snap);
+          raw_backend = b.get();
+          return b;
+        },
+        [&] { return snap; });
+
+    QSignalSpy vis_spy(&bridge, &beatglass::desktop::DjBridge::visualizationUpdate);
+    QCOMPARE(bridge.tempoMultiplier(), 1.0);
+    bridge.setTempoMultiplier(0.5);
+    QCOMPARE(bridge.tempoMultiplier(), 0.5);
+    bridge.setTempoMultiplier(2.0);
+    QCOMPARE(bridge.tempoMultiplier(), 2.0);
+    bridge.setTempoMultiplier(1.0);
+    QCOMPARE(bridge.tempoMultiplier(), 1.0);
+
+    bridge.selectEndpoint(QStringLiteral("77"));
+    bridge.start();
+    QTRY_VERIFY_WITH_TIMEOUT(raw_backend && raw_backend->is_active(), 2000);
+    const auto epoch_before = raw_backend->current_epoch();
+
+    raw_backend->enqueue_click_train_120bpm(320);
+    QTRY_VERIFY_WITH_TIMEOUT(vis_spy.count() >= 1, 3000);
+
+    bridge.resetReacquire();
+    QCOMPARE(bridge.tempoMultiplier(), 1.0);
+    QTRY_VERIFY_WITH_TIMEOUT(raw_backend->current_epoch() > epoch_before, 2000);
+
+    bridge.stop();
+    QTRY_COMPARE_WITH_TIMEOUT(bridge.status(), QStringLiteral("Stopped"), 2000);
+  }
 };
 
 QTEST_GUILESS_MAIN(LinuxDjBridgeTest)

@@ -1,10 +1,24 @@
 #include "analysis_job_bridge.hpp"
-#include "beatglass/library/file_analysis_operation.hpp"
+#include "analysis_presentation.hpp"
+#include "visualization_presentation_bridge.hpp"
+#include "beatglass/core/harmony.hpp"
+#include "beatglass/core/track_analysis_codec.hpp"
 #include "beatglass/library/detail/file_fingerprint.hpp"
+#include "beatglass/library/file_analysis_operation.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <sqlite3.h>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <limits>
+#include <mutex>
 
 namespace {
 constexpr std::size_t kMaxDisplayedResultBytes = 4096;
+constexpr const char* kDefaultEngineVersion = "beatglass-musical-intelligence-v2";
+constexpr const char* kDefaultConfigId = "shared-kfr-hpcp-viterbi-v2";
+
 bool addBatchTotal(qulonglong& total, qulonglong value) noexcept {
   if (value > std::numeric_limits<qulonglong>::max() - total) {
     total = 0;
@@ -13,12 +27,14 @@ bool addBatchTotal(qulonglong& total, qulonglong value) noexcept {
   total += value;
   return true;
 }
+
 std::string displayedResult(std::string value) {
   if (value.size() <= kMaxDisplayedResultBytes) return value;
   value.resize(kMaxDisplayedResultBytes);
-  value += "…[truncated]";
+  value += "\xe2\x80\xa6[truncated]";
   return value;
 }
+
 QString stateText(beatglass::library_detail::TrackedState state) {
   using beatglass::library_detail::TrackedState;
   switch (state) {
@@ -30,13 +46,311 @@ QString stateText(beatglass::library_detail::TrackedState state) {
   }
   return QStringLiteral("Unknown");
 }
+
+struct FileStat {
+  bool exists{false};
+  std::int64_t size_bytes{0};
+  std::int64_t modified_ms{0};
+};
+
+FileStat statFile(const QString& path) {
+  FileStat st;
+  const QFileInfo info(path);
+  if (!info.exists() || !info.isFile()) return st;
+  st.exists = true;
+  st.size_bytes = info.size();
+  st.modified_ms = info.lastModified().toMSecsSinceEpoch();
+  return st;
 }
 
+beatglass::VisualizationFrame buildVisFrame(const beatglass::TrackAnalysisResult& track) {
+  beatglass::VisualizationFrame vf{};
+  vf.epoch = 1;
+  vf.first_frame = 0;
+  vf.end_frame = std::max<std::uint64_t>(1, track.total_frames);
+  vf.sample_rate = track.sample_rate > 0 ? track.sample_rate : 44100;
+  if (!track.waveform.empty()) {
+    for (unsigned i = 0; i < beatglass::VisualizationFrame::waveform_size; ++i) {
+      const std::size_t idx = std::min<std::size_t>(
+          track.waveform.size() - 1,
+          (static_cast<std::size_t>(i) * track.waveform.size()) / beatglass::VisualizationFrame::waveform_size);
+      vf.minimum[i] = std::clamp(track.waveform[idx].minimum, -1.0f, 1.0f);
+      vf.maximum[i] = std::clamp(track.waveform[idx].maximum, -1.0f, 1.0f);
+    }
+  }
+  const std::size_t spec_n = std::min<std::size_t>(track.spectrum.size(), beatglass::VisualizationFrame::spectrum_size);
+  for (std::size_t k = 0; k < spec_n; ++k) {
+    vf.magnitude[k] = std::isfinite(track.spectrum[k]) ? std::max(0.0f, track.spectrum[k]) : 0.0f;
+  }
+  return vf;
+}
+} // namespace
+
+struct AnalysisJobBridge::TrackCacheStore {
+  mutable std::mutex mutex;
+  sqlite3* db{nullptr};
+
+  ~TrackCacheStore() { close(); }
+
+  void close() {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (db) {
+      sqlite3_close(db);
+      db = nullptr;
+    }
+  }
+
+  bool open(const QString& path) {
+    close();
+    if (path.isEmpty()) return false;
+    const QFileInfo fi(path);
+    QDir().mkpath(fi.absolutePath());
+    std::lock_guard<std::mutex> lock(mutex);
+    if (sqlite3_open(path.toUtf8().constData(), &db) != SQLITE_OK) {
+      if (db) { sqlite3_close(db); db = nullptr; }
+      return false;
+    }
+    const char* init_sql =
+        "PRAGMA journal_mode=WAL;"
+        "PRAGMA synchronous=NORMAL;"
+        "CREATE TABLE IF NOT EXISTS track_cache ("
+        "  path TEXT PRIMARY KEY,"
+        "  size_bytes INTEGER NOT NULL,"
+        "  modified_ms INTEGER NOT NULL,"
+        "  engine_version TEXT NOT NULL,"
+        "  config_id TEXT NOT NULL,"
+        "  bpm REAL,"
+        "  key_label TEXT NOT NULL DEFAULT '',"
+        "  short_key TEXT NOT NULL DEFAULT '',"
+        "  camelot TEXT NOT NULL DEFAULT '',"
+        "  uncertainty TEXT NOT NULL DEFAULT 'unknown',"
+        "  duration_seconds REAL NOT NULL DEFAULT 0,"
+        "  format TEXT NOT NULL DEFAULT '',"
+        "  payload TEXT NOT NULL"
+        ");";
+    if (sqlite3_exec(db, init_sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+      sqlite3_close(db);
+      db = nullptr;
+      return false;
+    }
+    return true;
+  }
+
+  void put(const QString& path, const beatglass::TrackAnalysisResult& track, const QString& payload) {
+    const auto st = statFile(path);
+    if (!st.exists) return;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!db) return;
+    const char* sql =
+        "INSERT INTO track_cache(path,size_bytes,modified_ms,engine_version,config_id,"
+        "bpm,key_label,short_key,camelot,uncertainty,duration_seconds,format,payload) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(path) DO UPDATE SET "
+        "size_bytes=excluded.size_bytes,modified_ms=excluded.modified_ms,"
+        "engine_version=excluded.engine_version,config_id=excluded.config_id,"
+        "bpm=excluded.bpm,key_label=excluded.key_label,short_key=excluded.short_key,"
+        "camelot=excluded.camelot,uncertainty=excluded.uncertainty,"
+        "duration_seconds=excluded.duration_seconds,format=excluded.format,payload=excluded.payload;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return;
+    const QByteArray p_utf8 = path.toUtf8();
+    const QByteArray payload_utf8 = payload.toUtf8();
+    const std::string key_label = track.track_key.key ? track.track_key.key->label : std::string{};
+    const std::string short_key = track.track_key.key ? track.track_key.key->short_label : std::string{};
+    const std::string camelot = track.track_key.key ? track.track_key.key->camelot : std::string{};
+    const std::string unc = beatglass::uncertainty_label(track.track_key.uncertainty);
+    sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, st.size_bytes);
+    sqlite3_bind_int64(stmt, 3, st.modified_ms);
+    sqlite3_bind_text(stmt, 4, track.engine_version.c_str(), static_cast<int>(track.engine_version.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, track.configuration_id.c_str(), static_cast<int>(track.configuration_id.size()), SQLITE_TRANSIENT);
+    if (track.bpm && std::isfinite(*track.bpm)) sqlite3_bind_double(stmt, 6, *track.bpm);
+    else sqlite3_bind_null(stmt, 6);
+    sqlite3_bind_text(stmt, 7, key_label.c_str(), static_cast<int>(key_label.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, short_key.c_str(), static_cast<int>(short_key.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, camelot.c_str(), static_cast<int>(camelot.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 10, unc.c_str(), static_cast<int>(unc.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 11, track.duration_seconds);
+    sqlite3_bind_text(stmt, 12, track.format.c_str(), static_cast<int>(track.format.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 13, payload_utf8.constData(), payload_utf8.size(), SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+  }
+
+  QVariantMap summary(const QString& path) const {
+    QVariantMap out;
+    out.insert(QStringLiteral("found"), false);
+    out.insert(QStringLiteral("stale"), false);
+    if (path.isEmpty()) return out;
+    const auto st = statFile(path);
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!db) return out;
+    const char* sql =
+        "SELECT size_bytes,modified_ms,engine_version,config_id,bpm,key_label,short_key,camelot,"
+        "uncertainty,duration_seconds,format FROM track_cache WHERE path=?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
+    const QByteArray p_utf8 = path.toUtf8();
+    sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+      const auto cached_size = sqlite3_column_int64(stmt, 0);
+      const auto cached_mtime = sqlite3_column_int64(stmt, 1);
+      const char* eng = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+      const char* cfg = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+      const bool version_ok = eng && cfg &&
+          std::string_view(eng) == kDefaultEngineVersion &&
+          std::string_view(cfg) == kDefaultConfigId;
+      const bool fresh = st.exists && version_ok && cached_size == st.size_bytes && cached_mtime == st.modified_ms;
+      out.insert(QStringLiteral("found"), fresh);
+      out.insert(QStringLiteral("stale"), !fresh);
+      if (fresh) {
+        if (sqlite3_column_type(stmt, 4) != SQLITE_NULL) {
+          out.insert(QStringLiteral("bpm"), sqlite3_column_double(stmt, 4));
+        } else {
+          out.insert(QStringLiteral("bpm"), 0.0);
+        }
+        auto str_col = [&](int idx) {
+          const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, idx));
+          return t ? QString::fromUtf8(t) : QString{};
+        };
+        out.insert(QStringLiteral("key"), str_col(5));
+        out.insert(QStringLiteral("shortKey"), str_col(6));
+        out.insert(QStringLiteral("camelot"), str_col(7));
+        out.insert(QStringLiteral("uncertainty"), str_col(8));
+        out.insert(QStringLiteral("durationSeconds"), sqlite3_column_double(stmt, 9));
+        out.insert(QStringLiteral("format"), str_col(10));
+      }
+    }
+    sqlite3_finalize(stmt);
+    return out;
+  }
+
+  QString payload(const QString& path) const {
+    if (path.isEmpty()) return {};
+    const auto st = statFile(path);
+    if (!st.exists) return {};
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!db) return {};
+    const char* sql =
+        "SELECT size_bytes,modified_ms,engine_version,config_id,payload FROM track_cache WHERE path=?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return {};
+    const QByteArray p_utf8 = path.toUtf8();
+    sqlite3_bind_text(stmt, 1, p_utf8.constData(), p_utf8.size(), SQLITE_TRANSIENT);
+    QString result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+      const auto cached_size = sqlite3_column_int64(stmt, 0);
+      const auto cached_mtime = sqlite3_column_int64(stmt, 1);
+      const char* eng = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+      const char* cfg = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+      const bool fresh = eng && cfg &&
+          std::string_view(eng) == kDefaultEngineVersion &&
+          std::string_view(cfg) == kDefaultConfigId &&
+          cached_size == st.size_bytes && cached_mtime == st.modified_ms;
+      if (fresh) {
+        const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+        const int n = sqlite3_column_bytes(stmt, 4);
+        if (p && n > 0) result = QString::fromUtf8(p, n);
+      }
+    }
+    sqlite3_finalize(stmt);
+    return result;
+  }
+
+  int count() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!db) return 0;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM track_cache;", -1, &stmt, nullptr) != SQLITE_OK) return 0;
+    int c = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) c = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return c;
+  }
+};
+
 AnalysisJobBridge::AnalysisJobBridge(beatglass::library_detail::JobExecutor& executor, QObject* parent)
-    : QObject(parent), runner_(executor) {
+    : QObject(parent), runner_(executor), cache_store_(std::make_unique<TrackCacheStore>()) {
   poll_timer_.setInterval(50);
   poll_timer_.setSingleShot(false);
   connect(&poll_timer_, &QTimer::timeout, this, &AnalysisJobBridge::poll);
+}
+
+AnalysisJobBridge::~AnalysisJobBridge() = default;
+
+void AnalysisJobBridge::setPresentationTargets(AnalysisPresentation* analysis,
+                                               VisualizationPresentationBridge* visualization) noexcept {
+  analysis_presentation_ = analysis;
+  visualization_bridge_ = visualization;
+}
+
+bool AnalysisJobBridge::setCacheDatabasePath(const QString& path) {
+  const bool ok = cache_store_ && cache_store_->open(path);
+  emit cacheChanged();
+  return ok;
+}
+
+int AnalysisJobBridge::cachedTrackCount() const noexcept {
+  return cache_store_ ? cache_store_->count() : 0;
+}
+
+QVariantMap AnalysisJobBridge::cachedTrackSummary(const QString& path) const {
+  return cache_store_ ? cache_store_->summary(path) : QVariantMap{};
+}
+
+bool AnalysisJobBridge::cacheTrackPayload(const QString& path, const QString& rawPayload) {
+  if (path.isEmpty() || rawPayload.isEmpty() || !cache_store_ || !cache_store_->db) return false;
+  const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
+  if (!parsed) return false;
+  cache_store_->put(path, *parsed, rawPayload);
+  emit trackCacheUpdated(path);
+  emit cacheChanged();
+  return true;
+}
+
+int AnalysisJobBridge::camelotSortIndex(const QString& keyOrCamelot) const {
+  return beatglass::camelot_sort_index(keyOrCamelot.toStdString());
+}
+
+void AnalysisJobBridge::publishPayloadToPresentation(const QString& path, const QString& rawPayload,
+                                                     bool persistToCache) {
+  const auto parsed = beatglass::deserialize_track_analysis_json(rawPayload.toStdString());
+  if (!parsed) return;
+  if (persistToCache && cache_store_ && !path.isEmpty()) {
+    cache_store_->put(path, *parsed, rawPayload);
+    emit cacheChanged();
+    emit trackCacheUpdated(path);
+  }
+  if (analysis_presentation_) {
+    analysis_presentation_->publishTrackAnalysis(*parsed);
+  }
+  if (visualization_bridge_) {
+    visualization_bridge_->clear();
+    ++vis_revision_;
+    visualization_bridge_->apply(visualization_bridge_->generation(), vis_revision_, buildVisFrame(*parsed));
+  }
+}
+
+bool AnalysisJobBridge::loadCachedTrack(const QString& path) {
+  if (!cache_store_ || path.isEmpty()) return false;
+  const QString payload = cache_store_->payload(path);
+  if (payload.isEmpty()) return false;
+  if (sourcePath_ != path) { sourcePath_ = path; emit sourceChanged(); }
+  if (engineVersion_ != QString::fromLatin1(kDefaultEngineVersion) ||
+      configurationId_ != QString::fromLatin1(kDefaultConfigId) ||
+      analysisMode_ != QStringLiteral("offline")) {
+    engineVersion_ = QString::fromLatin1(kDefaultEngineVersion);
+    configurationId_ = QString::fromLatin1(kDefaultConfigId);
+    analysisMode_ = QStringLiteral("offline");
+    emit provenanceChanged();
+  }
+  const auto displayed = displayedResult(payload.toStdString());
+  result_ = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
+  emit resultChanged();
+  status_ = QStringLiteral("Complete");
+  emit statusChanged();
+  publishPayloadToPresentation(path, payload, false);
+  return true;
 }
 
 bool AnalysisJobBridge::submitFile(const QString& path, const QString& contentHash,
@@ -53,11 +367,17 @@ bool AnalysisJobBridge::submitFile(const QString& path, const QString& contentHa
 
 bool AnalysisJobBridge::submitSelectedFile(const QString& path) {
   if (path.isEmpty()) return false;
+  if (loadCachedTrack(path)) return true;
+  return reanalyzeSelectedFile(path);
+}
+
+bool AnalysisJobBridge::reanalyzeSelectedFile(const QString& path) {
+  if (path.isEmpty()) return false;
   const auto fingerprint = beatglass::library_detail::fingerprint_file(path.toStdString());
   if (fingerprint.status != beatglass::library_detail::FingerprintStatus::ok) return false;
   return submitFile(path, QString::fromStdString(fingerprint.digest),
-                    QStringLiteral("beatglass-desktop-v1"),
-                    QStringLiteral("default-offline"));
+                    QString::fromLatin1(kDefaultEngineVersion),
+                    QString::fromLatin1(kDefaultConfigId));
 }
 
 int AnalysisJobBridge::submitSelectedFiles(const QStringList& paths) {
@@ -69,8 +389,8 @@ int AnalysisJobBridge::submitSelectedFiles(const QStringList& paths) {
     if (fingerprint.status != beatglass::library_detail::FingerprintStatus::ok) continue;
     beatglass::AnalysisIdentity identity;
     identity.content_hash = fingerprint.digest;
-    identity.engine_version = "beatglass-desktop-v1";
-    identity.configuration_id = "default-offline";
+    identity.engine_version = kDefaultEngineVersion;
+    identity.configuration_id = kDefaultConfigId;
     identity.mode = "offline";
     operations.push_back(beatglass::library::make_file_decode_operation(path.toStdString(), std::move(identity)));
   }
@@ -101,12 +421,14 @@ std::shared_ptr<beatglass::library::RetryableAnalysis> AnalysisJobBridge::submit
   op.publish = [weak_self = weak_self_, publish](const std::string& value) {
     if (publish) publish(value);
     if (!weak_self) return;
+    const auto raw = QString::fromUtf8(value.data(), static_cast<int>(value.size()));
     const auto displayed = displayedResult(value);
     const auto result = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
-    QMetaObject::invokeMethod(weak_self, [weak_self, result] {
+    QMetaObject::invokeMethod(weak_self, [weak_self, result, raw] {
       if (!weak_self) return;
       weak_self->result_ = result;
       emit weak_self->resultChanged();
+      weak_self->publishPayloadToPresentation(weak_self->sourcePath_, raw, true);
     }, Qt::QueuedConnection);
   };
   op.progress = [weak_self = weak_self_, progress](auto done, auto total) {
@@ -188,14 +510,16 @@ int AnalysisJobBridge::submitBatch(std::vector<beatglass::library::AnalysisOpera
     operation.publish = [weak_self = weak_self_, publish, sourcePath](const std::string& value) {
       if (publish) publish(value);
       if (!weak_self) return;
+      const auto raw = QString::fromUtf8(value.data(), static_cast<int>(value.size()));
       const auto displayed = displayedResult(value);
       const auto result = QString::fromUtf8(displayed.data(), static_cast<int>(displayed.size()));
-      QMetaObject::invokeMethod(weak_self, [weak_self, result, sourcePath] {
+      QMetaObject::invokeMethod(weak_self, [weak_self, result, raw, sourcePath] {
         if (!weak_self) return;
         ++weak_self->batchResultsPublished_;
         weak_self->batchLastResult_ = result;
         weak_self->batchLastSource_ = sourcePath;
         emit weak_self->batchChanged();
+        weak_self->publishPayloadToPresentation(sourcePath, raw, true);
       }, Qt::QueuedConnection);
     };
     const auto source_total = operation.source.size_bytes;
