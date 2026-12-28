@@ -102,5 +102,5 @@ searchable, cross-linked documentation site alongside the Hawkmoth C++ API.
    :caption: Contributor guidance
 
    ../../AGENTS.md
-   ../../skills/beatglass-documentation/SKILL.md
+   ../../.agents/skills/beatglass-documentation/SKILL.md
    ../../tests/standalone/README.md

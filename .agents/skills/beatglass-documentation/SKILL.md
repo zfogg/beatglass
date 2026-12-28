@@ -1,6 +1,11 @@
 ---
 name: beatglass-documentation
-description: Maintain Beatglass's MyST, Hawkmoth, and Sphinx documentation, including paginated C++ API pages, theme, coverage checks, and Pages publishing.
+description: >-
+  Maintain Beatglass's MyST, Hawkmoth, and Sphinx documentation, including
+  paginated C++ API pages, theme, coverage checks, and Pages publishing. Use
+  when adding or changing Beatglass documentation, C++ header comments or
+  contracts, API reference pages, qualification notes, design notes, or the
+  documentation build.
 ---
 
 # Beatglass Documentation
@@ -59,7 +64,8 @@ accents, plus a styled green scrollbar. Keep that visual system when changing
    docker build -f docs/api/Dockerfile -t beatglass-docs .
    docker run --rm -v "$PWD:/work" beatglass-docs \
      sphinx-build -W --keep-going -b html -c docs/api . /work/build/docs/html
-   python docs/api/check_rendered.py build/docs/html/docs/api/index.html
+   python docs/api/flatten_site.py build/docs/html
+   python docs/api/check_rendered.py build/docs/html
    ```
 
 On Windows PowerShell, use `${PWD}` for the Docker volume path. The site combines

@@ -48,5 +48,5 @@ spike](essentia-spike.md) and [tonal experiment](tonal-experiment.md).
 
 The [API reference](api/index.rst) combines these Markdown documents with
 Hawkmoth-generated C++ declarations. See the repository's
-[`skills/beatglass-documentation`](../skills/beatglass-documentation/SKILL.md)
+[`beatglass-documentation`](../.agents/skills/beatglass-documentation/SKILL.md)
 skill for the required build and validation commands.

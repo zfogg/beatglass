@@ -88,5 +88,5 @@ best entry point when you need generated declarations alongside those notes.
 ## Contributing to the docs
 
 Documentation is built with MyST, Sphinx, and Hawkmoth. See the
-[`beatglass-documentation` skill](../skills/beatglass-documentation/SKILL.md)
+[`beatglass-documentation` skill](../.agents/skills/beatglass-documentation/SKILL.md)
 for the local build, header coverage, and rendered-declaration checks.
